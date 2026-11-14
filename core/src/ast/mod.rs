@@ -26,7 +26,7 @@ pub use self::cages::{Cage, CageKind};
 pub use self::cmd::Qail;
 pub use self::cmd::{
     CTEDef, ConflictAction, CteCycle, CteMaterialization, CteSearch, CteSearchOrder, GroupByClause,
-    Merge, MergeAction, MergeClause, MergeMatchKind, MergeSource, OnConflict,
+    Merge, MergeAction, MergeClause, MergeMatchKind, MergeSource, OnConflict, OutputIndexError,
 };
 pub use self::conditions::Condition;
 pub use self::expr::{

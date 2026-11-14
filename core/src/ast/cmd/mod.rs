@@ -511,9 +511,11 @@ mod constructors;
 mod cte;
 mod grouping;
 mod merge;
+mod output;
 mod query;
 
 pub use grouping::GroupByClause;
+pub use output::OutputIndexError;
 mod rls;
 mod serialization;
 mod vector;
