@@ -164,9 +164,7 @@ mod tests {
         let q = Qail::get("transfer_bookings")
             .columns(["transfer_bookings.id", "transfer_bookings.driver_id"])
             .column_expr(col("veh.make_model").with_alias("vehicle_make_model"))
-            .column_expr(
-                col("transfer_bookings.duration_minutes").with_alias("duration_minutes"),
-            );
+            .column_expr(col("transfer_bookings.duration_minutes").with_alias("duration_minutes"));
         assert_eq!(
             q.output_indexes(["id", "driver_id", "vehicle_make_model", "duration_minutes"]),
             Ok([0, 1, 2, 3])
@@ -184,7 +182,10 @@ mod tests {
             .left_join("legs", "orders.id", "legs.order_id");
         assert_eq!(
             q.output_index("status"),
-            Err(OutputIndexError::Ambiguous("status".to_string(), vec![0, 1]))
+            Err(OutputIndexError::Ambiguous(
+                "status".to_string(),
+                vec![0, 1]
+            ))
         );
     }
 
@@ -195,9 +196,15 @@ mod tests {
             Err(OutputIndexError::Star(_))
         ));
         let q = Qail::get("t").select_all().column("id");
-        assert!(matches!(q.output_index("id"), Err(OutputIndexError::Star(_))));
+        assert!(matches!(
+            q.output_index("id"),
+            Err(OutputIndexError::Star(_))
+        ));
         let q = Qail::get("t").columns(["t.*", "x"]);
-        assert!(matches!(q.output_index("x"), Err(OutputIndexError::Star(_))));
+        assert!(matches!(
+            q.output_index("x"),
+            Err(OutputIndexError::Star(_))
+        ));
     }
 
     #[test]

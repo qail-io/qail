@@ -50,6 +50,10 @@ fn the_encoded_select_list_puts_each_name_where_output_index_says() {
         ("tenant_id", "tenant_id"),
     ] {
         let at = q.output_index(name).expect(name);
-        assert!(items[at].contains(expect), "{name} at {at}: {:?} in {sql}", items[at]);
+        assert!(
+            items[at].contains(expect),
+            "{name} at {at}: {:?} in {sql}",
+            items[at]
+        );
     }
 }
