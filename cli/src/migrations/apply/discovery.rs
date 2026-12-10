@@ -439,11 +439,11 @@ pub(crate) fn discover_migrations(
                     group_key: normalize_group_key(group_name),
                     sort_key: name_str.clone(),
                     display_name: name_str.clone(),
-                    path: path.clone(),
+                    path,
                     phase: detect_phase(&name_str),
                 });
             } else if name_str.ends_with(&format!(".{}.sql", suffix)) {
-                unsupported_sql.push(name_str.clone());
+                unsupported_sql.push(name_str);
             }
         }
     }

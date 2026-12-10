@@ -393,7 +393,7 @@ fn inspect_order_file(root: &Path, modules: &[PathBuf]) -> Result<OrderReport> {
                     ));
                     continue;
                 }
-                if !referenced.insert(c.clone()) {
+                if !referenced.insert(c) {
                     report.duplicate_entries.push(rel_path(root, &module));
                 }
             }
@@ -427,7 +427,7 @@ fn inspect_order_file(root: &Path, modules: &[PathBuf]) -> Result<OrderReport> {
             ));
             continue;
         }
-        if !referenced.insert(c.clone()) {
+        if !referenced.insert(c) {
             report.duplicate_entries.push(rel_path(root, &entry));
         }
     }
