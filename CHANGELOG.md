@@ -5,17 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [3.0.3] - 2026-11-19
+## [3.1.0] - 2026-12-11
+
+3.0.3 was prepared on 2026-11-19 and never published. Its changes ship here.
+
+### Added
+
+- **`Qail::output_index` and `Qail::output_indexes` give a row position by output name.** Rows decode by position. A select list built from a shared constant plus appended columns (`.columns(BOOKING_COLUMNS).column("tenant_id")`) moves every appended position when the constant grows, and a hand-counted index then reads the wrong column without any error. `q.output_index("tenant_id")` takes the position from the finished query: the select list of a `get`, else RETURNING. It returns `OutputIndexError` when no output has that name, when more than one does, when the list has `*` (an empty `get` list is `*`), and when the command has no outputs.
 
 ### Changed
 
 - **The MCP Worker caps each invocation at 100 subrequests** (`mcp-worker/wrangler.jsonc`, beside its 200 ms CPU limit). Measured over the 30 days to 2026-10-10: CPU max 61.5 ms, 1.0 subrequests per request. The cap bounds the fan-out of one runaway invocation, where the platform default is 10,000.
+- **The gateway reads `policies.yaml` and event triggers with serde-saphyr.** serde_yaml 0.9 depends on unsafe-libyaml, which is unmaintained with no fix (RUSTSEC-2024-0449). Booleans stay strict and merge keys stay rejected. A file with a duplicate map key is now rejected, where the last value used to win, and so is an alias expansion bomb. Quoted `"3"` / `"true"` are now accepted for numeric and bool fields, and `~` for a list reads as empty, like a blank value already did. None of these makes a policy grant more or hide fewer columns.
 
 ### Fixed
 
 - **`qail pull` prints a CHECK with its grouping.** `and` / `or` operands were printed bare, so `A AND (B OR (C AND D))` came out `A and B or C and D`, and `(a AND b) OR c` and `a AND (b OR c)` printed the same text. An operand with a different operator, or raw SQL holding `and` / `or`, is now grouped: `a > 0 and (b > 0 or c > 0)`. All 660 CHECKs of a live-schema lab clone pull, parse back and build to the database's meaning.
 - **CHECK expressions are read with SQL precedence.** The parser split on the first `and` before `or`, so `a and b or c` built `a AND (b OR c)`. It also tried leaf forms first, so `x <> 'a'::text or y IS NOT NULL` built `x <> 'a'`: the cast was read as a type named `text or y IS NOT NULL`. Now `or` splits first, then `and` (not the one in `BETWEEN .. AND ..`), then `not`, and a cast must name a type. `x IS NULL or x in [..]` is an OR of two operands, and validation checks the column of an `x IS [NOT] NULL` operand.
 - **Receipts written by qail 3.0.2 and earlier still match.** A delta whose CHECK those releases read differently compiles to different SQL now, so its stored checksum no longer matched and `qail migrate apply` refused it as drift (2 engine deltas, `x IS NULL or x in [..]`). Receipt checks in apply, receipt validation and rollback also accept the checksum 3.0.2 computes for the unchanged file, and apply prints `(already applied by qail 3.0.2, which read a CHECK in it differently)`. Any other drift still fails.
+
+### Security
+
+- **Cargo.lock moves off the versions with published advisories.** rustls 0.23.46 (RUSTSEC-2026-0346, -0347, -0348, -0349), rustls-webpki 0.103.16 (-0382), webpki-roots 1.0.11 (-0381), ctutils 0.4.7 (-0385), zstd 0.14.3 through async-compression 0.4.51 (-0391, -0398, -0403, -0410), serde_json 1.0.157 (-0649, -0650), url 2.5.9 (-0592) and hyper 1.13.1, which no longer depends on pin-utils (-0441).
+- **chrono stays until 4.0.** It is listed unmaintained (RUSTSEC-2026-0543) with no patched version. It is public API in qail-pg (the `chrono` feature, `FromPg` / `ToPg`, `PgRow::datetime`), qail-core (`ColumnValue`, generated column types) and qail-workflow (context timestamps), so removing it is a breaking change. `deny.toml` ignores that one advisory ID; any other advisory still fails the check.
 
 ## [3.0.2] - 2026-10-11
 

@@ -1,6 +1,6 @@
 # CLI Commands
 
-The `qail` command-line tool — v3.0.3.
+The `qail` command-line tool — v3.1.0.
 
 ## Installation
 
