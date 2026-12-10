@@ -4,13 +4,16 @@ For the full project changelog, see the repository file:
 
 - [`CHANGELOG.md`](https://github.com/qail-io/qail/blob/main/CHANGELOG.md)
 
-## Current Highlights (v3.0.3)
+## Current Highlights (v3.1.0)
 
+- **`Qail::output_index` gives a row position by output name**: `q.output_index("tenant_id")` reads the position from the finished query (the select list of a `get`, else RETURNING), so a column appended to a shared list no longer shifts a hand-counted index. It returns `OutputIndexError` for a missing or repeated name, a `*` in the list, or a command without outputs.
+- **The gateway reads `policies.yaml` and event triggers with serde-saphyr**: a duplicate map key or an alias expansion bomb is rejected; quoted `"3"` / `"true"` are accepted for numeric and bool fields.
+- **Dependencies with published advisories are updated**: rustls, rustls-webpki, webpki-roots, zstd, serde_json, url and hyper. chrono is listed unmaintained and stays until 4.0.
 - **CHECK expressions are read with SQL precedence**: `or` splits first, then `and` (not the one in `BETWEEN .. AND ..`), then `not`, so `a and b or c` builds `(a AND b) OR c`. A literal cast must name a type, so `x <> 'a'::text or y IS NOT NULL` keeps its OR arm.
 - **`qail pull` prints a CHECK with its grouping**: an `and` / `or` operand with the other operator, or raw SQL holding one, is printed in parentheses, so the pulled text parses back to the database's meaning.
 - **Receipts written by qail 3.0.2 and earlier still match**: a delta whose CHECK 3.0.2 read differently is accepted when its stored checksum is the one 3.0.2 computes for the unchanged file; apply prints `(already applied by qail 3.0.2, which read a CHECK in it differently)`. Any other drift still fails.
 - **The MCP Worker caps each invocation at 100 subrequests.**
-- **Release line**: Rust workspace crates and install snippets are bumped to `3.0.3`.
+- **Release line**: Rust workspace crates and install snippets are bumped to `3.1.0`. 3.0.3 was prepared and never published; its changes ship here.
 
 ## v3.0.2 Highlights
 

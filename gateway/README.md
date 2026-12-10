@@ -28,9 +28,9 @@ native access-policy enforcement with direct PostgreSQL execution via
 
 ```toml
 [dependencies]
-qail-gateway = "3.0.3"
-qail-core = "3.0.3"
-qail-pg = "3.0.3"
+qail-gateway = "3.1.0"
+qail-core = "3.1.0"
+qail-pg = "3.1.0"
 ```
 
 ## Quick Start

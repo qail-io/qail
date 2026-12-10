@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "qail-core"
-version = "3.0.3"
+version = "3.1.0"
 dependencies = [
  "chrono",
  "nom",
@@ -503,7 +503,7 @@ dependencies = [
 
 [[package]]
 name = "qail-pg"
-version = "3.0.3"
+version = "3.1.0"
 dependencies = [
  "base64",
  "bytes",

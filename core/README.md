@@ -53,7 +53,7 @@ Qail::get("users")
 
 ```toml
 [dependencies]
-qail-core = "3.0.3"
+qail-core = "3.1.0"
 ```
 
 ## Quick Start
