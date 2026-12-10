@@ -3171,7 +3171,7 @@ fn scan_file_inner(file: &str, content: &str, usages: &mut Vec<QailUsage>, emit_
                     column: chain.column,
                     table,
                     is_dynamic_table: false,
-                    columns: columns.clone(),
+                    columns,
                     action: action.to_string(),
                     related_tables: related_tables.clone(),
                     is_cte_ref,

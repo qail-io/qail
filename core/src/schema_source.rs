@@ -339,7 +339,7 @@ fn apply_module_order(root: &Path, all_files: Vec<PathBuf>) -> Result<Vec<PathBu
         if canonical.is_dir() {
             let mut nested = Vec::new();
             let mut nested_visited = HashSet::new();
-            nested_visited.insert(canonical.clone());
+            nested_visited.insert(canonical);
             collect_qail_files(
                 &requested,
                 &root_canonical,

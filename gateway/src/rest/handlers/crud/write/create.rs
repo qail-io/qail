@@ -327,14 +327,10 @@ pub(crate) async fn create_handler(
             // Skip tenant_column from required validation — it will be auto-injected
             // from the auth context if not provided by the client.
             .filter(|name| {
-                if auth.tenant_id.is_some()
+                !(auth.tenant_id.is_some()
                     && tenant_scope_column
                         .as_ref()
-                        .is_some_and(|scope_column| name == scope_column)
-                {
-                    return false;
-                }
-                true
+                        .is_some_and(|scope_column| name == scope_column))
             })
             .collect()
     };
