@@ -75,7 +75,7 @@
     "vscode-languageclient": "^10.1.0"
   },
   "devDependencies": {
-    "@vscode/vsce": "^3.9.2",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.1"
   }
 }
