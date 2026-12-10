@@ -903,7 +903,7 @@ impl Schema {
                     }
                 }
             } else if path.extension().is_some_and(|e| e == "qail" || e == "sql") {
-                migration_files.push(path.clone());
+                migration_files.push(path);
             } else {
                 continue;
             }
@@ -989,7 +989,7 @@ impl Schema {
                             ));
                         }
                     } else {
-                        existing.columns.insert(col_name.clone(), col_type);
+                        existing.columns.insert(col_name, col_type);
                         changes += 1;
                     }
                 }
@@ -1158,7 +1158,7 @@ impl Schema {
             // ALTER TABLE ... ADD [COLUMN] ...
             for (table, col) in extract_alter_add_columns(line) {
                 if let Some(t) = self.tables.get_mut(&table) {
-                    if t.columns.insert(col.clone(), ColumnType::Text).is_none() {
+                    if t.columns.insert(col, ColumnType::Text).is_none() {
                         changes += 1;
                     }
                 } else {

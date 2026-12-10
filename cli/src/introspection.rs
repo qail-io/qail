@@ -1566,7 +1566,7 @@ async fn inspect_postgres(url: &str) -> Result<(Schema, Vec<String>)> {
             push_column_check(
                 col,
                 qail_core::migrate::CheckConstraint::new(
-                    qail_core::migrate::schema::CheckExpr::Sql(check_clause.clone()),
+                    qail_core::migrate::schema::CheckExpr::Sql(check_clause),
                     Some(constraint_name.clone()),
                 ),
             );
@@ -1717,7 +1717,7 @@ async fn inspect_postgres(url: &str) -> Result<(Schema, Vec<String>)> {
             let resolved = resolved.with_options(
                 constraint_catalog
                     .fk_options
-                    .get(&(source_table.clone(), constraint_name.clone())),
+                    .get(&(source_table, constraint_name.clone())),
             );
             match resolved {
                 IntrospectedForeignKey::Single {
@@ -2184,7 +2184,7 @@ async fn inspect_postgres(url: &str) -> Result<(Schema, Vec<String>)> {
         }
 
         let mut arg_str = if pname.is_empty() {
-            ptype.clone()
+            ptype
         } else {
             format!("{} {}", pname, ptype)
         };

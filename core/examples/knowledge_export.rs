@@ -317,7 +317,7 @@ fn mine_examples(root: &Path) -> (Vec<VerifiedExample>, Vec<InvalidExample>, Doc
             if starts_with_action(&example) {
                 candidates
                     .entry(normalize(&example))
-                    .or_insert((example, production.file.clone()));
+                    .or_insert((example, production.file));
             }
         }
     }

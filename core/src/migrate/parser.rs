@@ -4126,7 +4126,7 @@ fn parse_policy<'a, I: Iterator<Item = &'a str>>(
             let body = extract_dollar_body(after_keyword, lines)?;
             // Preserve policy predicate text as-is. Parsing/re-serialization can
             // alter semantics for complex predicates.
-            let expr = Expr::Named(body.clone());
+            let expr = Expr::Named(body);
 
             if is_using {
                 policy.using = Some(expr);

@@ -287,7 +287,7 @@ fn ensure_branch_replay_columns_projected(
 
     let mut to_append = Vec::new();
     for (base_column, source_column) in required {
-        if existing.insert(base_column.clone()) {
+        if existing.insert(base_column) {
             to_append.push(Expr::Named(branch_replay_projection_expr(
                 &source_column,
                 &input,

@@ -300,7 +300,7 @@ fn returning_preview_and_native_agree() {
             assert!(!cmd.to_sql().contains("RETURNING"), "{}", cmd.to_sql());
         }
 
-        let all = base.clone().returning_all();
+        let all = base.returning_all();
         assert!(encode(&all).0.ends_with(" RETURNING *"));
         assert!(all.to_sql().ends_with(" RETURNING *"), "{}", all.to_sql());
     }

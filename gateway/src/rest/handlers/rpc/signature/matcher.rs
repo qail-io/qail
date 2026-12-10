@@ -56,11 +56,7 @@ pub(super) fn matches_positional_signature_shape(
         signature.total_args
     };
 
-    if provided < min_required || provided > max_allowed {
-        return false;
-    }
-
-    true
+    provided >= min_required && provided <= max_allowed
 }
 
 fn matches_named_signature(

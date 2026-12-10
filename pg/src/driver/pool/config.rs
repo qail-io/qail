@@ -377,8 +377,8 @@ pub(crate) fn apply_url_query_params(
                 })?;
                 config.tls_ca_cert_pem = Some(ca_pem);
             }
-            "sslcert" => sslcert = Some(value.clone()),
-            "sslkey" => sslkey = Some(value.clone()),
+            "sslcert" => sslcert = Some(value),
+            "sslkey" => sslkey = Some(value),
             "channel_binding" => {
                 let mode = ScramChannelBindingMode::parse(&value).ok_or_else(|| {
                     PgError::Connection(format!("Invalid channel_binding value: {}", value))
@@ -437,14 +437,14 @@ pub(crate) fn apply_url_query_params(
                     )));
                 }
             }
-            "gss_provider" => gss_provider = Some(value.clone()),
+            "gss_provider" => gss_provider = Some(value),
             "gss_service" => {
                 if value.is_empty() {
                     return Err(PgError::Connection(
                         "gss_service must not be empty".to_string(),
                     ));
                 }
-                gss_service = value.clone();
+                gss_service = value;
             }
             // libpq alias for kerberos service principal name component.
             "krbsrvname" => {
@@ -453,7 +453,7 @@ pub(crate) fn apply_url_query_params(
                         "gss_service must not be empty".to_string(),
                     ));
                 }
-                gss_service = value.clone();
+                gss_service = value;
             }
             "gss_target" => {
                 if value.is_empty() {
@@ -461,7 +461,7 @@ pub(crate) fn apply_url_query_params(
                         "gss_target must not be empty".to_string(),
                     ));
                 }
-                gss_target = Some(value.clone());
+                gss_target = Some(value);
             }
             // libpq alias for GSS target hostname override.
             "gsshostname" => {
@@ -470,7 +470,7 @@ pub(crate) fn apply_url_query_params(
                         "gss_target must not be empty".to_string(),
                     ));
                 }
-                gss_target = Some(value.clone());
+                gss_target = Some(value);
             }
             // libpq compatibility knob; accepted values are validated but
             // provider selection remains controlled by qail `gss_provider`.

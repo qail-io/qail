@@ -3,7 +3,10 @@
 
 [advisories]
 # Keep advisories strict; do not suppress by default.
-ignore = []
+# An entry names one advisory ID. A later advisory on the same crate has its own ID and still fails.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained and has no patched version. It is public API in qail-pg, qail-core and qail-workflow, so removing it is the 4.0 change." },
+]
 
 [licenses]
 # Workspace policy: allow common permissive OSS licenses used by transitive deps.

@@ -1274,7 +1274,7 @@ pub async fn introspect_schema(driver: &mut PgDriver) -> Result<Schema> {
                 extra_checks: Vec::new(),
                 identity_options: column_identity_options,
                 generated,
-                collation: catalog.collation.clone(),
+                collation: catalog.collation,
             });
         }
 
@@ -1641,7 +1641,7 @@ pub async fn introspect_schema(driver: &mut PgDriver) -> Result<Schema> {
             let resolved = resolved.with_options(
                 constraint_catalog
                     .fk_options
-                    .get(&(source_table.clone(), constraint_name.clone())),
+                    .get(&(source_table, constraint_name.clone())),
             );
             match resolved {
                 IntrospectedForeignKey::Single {
