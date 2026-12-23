@@ -1,536 +1,1106 @@
-/* QAIL mdBook Theme - Astro navbar parity + flat docs palette */
+/* QAIL books: paper ground, black grotesque, one blue, one line weight.
+   Tokens follow src/styles/global.css in qail-web. This file is identical in qail.rs and qail-zig. */
 
-@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&display=swap');
+@import url("https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..800&family=JetBrains+Mono:wght@400;700&display=swap");
 
-:root {
-    /* Override mdBook general.css font-size: 62.5% so 1rem = 16px (matching Astro) */
-    font-size: initial !important;
+/* html:not(.js) outranks the dark palette mdBook applies when script is off.
+   Every mdBook theme name resolves to this one palette, so a stored theme stays readable. */
+:root,
+html:not(.js) {
+    --paper: #fafbf8;
+    --field: #f1f2ee;
+    --ink: #0a0a0a;
+    --ink-2: #5a5b58;
+    --line: #c6c7c3;
+    --line-soft: #e2e3df;
+    --blue: #033efe;
+    --blue-wash: #edf1ff;
+    --green: #0b5f17;
+    --red: #b3202a;
 
-    /* Override menu-bar-height since we hide the toolbar */
-    --menu-bar-height: 0px;
-    --nav-height: 68px;
+    --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --mono-font: "JetBrains Mono", ui-monospace, Menlo, monospace;
+    --code-font-size: 0.875em;
 
-    --qail-bg: #0a0a0f;
-    --qail-surface: #111b29;
-    --qail-surface-2: #0f172a;
-    --qail-text: #e2e8f0;
-    --qail-muted: #94a3b8;
-    --qail-accent: #60a5fa;
-    --qail-accent-2: #67e8f9;
-    --qail-ok: #4ade80;
-    --qail-border: rgba(148, 163, 184, 0.22);
-    --qail-transition: all 0.3s ease;
-    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-display: 'Space Grotesk', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-mono: 'JetBrains Mono', monospace;
+    --radius: 14px;
+    --radius-control: 8px;
+    --inset: 22px;
+    --gutter: 24px;
+    --nav-height: 72px;
+
+    --menu-bar-height: 48px;
+    --page-padding: 24px;
+    --content-max-width: 820px;
+    --searchbar-margin-block-start: 0px;
+
+    --color-scheme: light;
+    --bg: var(--paper);
+    --fg: var(--ink);
+    --links: var(--blue);
+    --icons: var(--ink-2);
+    --icons-hover: var(--blue);
+    --scrollbar: var(--line);
+    --inline-code-color: var(--ink);
+    --overlay-bg: rgb(10 10 10 / 0.28);
+    --footnote-highlight: var(--blue);
+    --warning-border: var(--red);
+
+    --sidebar-bg: var(--paper);
+    --sidebar-fg: var(--ink-2);
+    --sidebar-active: var(--blue);
+    --sidebar-non-existant: var(--ink-2);
+    --sidebar-spacer: var(--line-soft);
+    --sidebar-header-border-color: var(--line);
+
+    --theme-popup-bg: var(--paper);
+    --theme-popup-border: var(--line);
+    --theme-hover: var(--field);
+
+    --quote-bg: var(--blue-wash);
+    --quote-border: transparent;
+    --table-border-color: var(--line);
+    --table-header-bg: transparent;
+    --table-alternate-bg: transparent;
+
+    --searchbar-bg: var(--paper);
+    --searchbar-fg: var(--ink);
+    --searchbar-border-color: var(--line);
+    --searchbar-shadow-color: transparent;
+    --searchresults-header-fg: var(--ink);
+    --searchresults-border-color: var(--line);
+    --searchresults-li-bg: var(--blue-wash);
+    --search-mark-bg: var(--blue-wash);
+
+    --blockquote-note-color: var(--blue);
+    --blockquote-tip-color: var(--green);
+    --blockquote-important-color: var(--blue);
+    --blockquote-warning-color: var(--red);
+    --blockquote-caution-color: var(--red);
+
+    /* mdBook sets 62.5%; the browser default makes 1rem 16px, as on the website. */
+    font-size: initial;
+    font-family: var(--font-sans);
 }
 
-html {
-    background: var(--qail-bg) !important;
-    /* Override mdBook Open Sans with Inter to match Astro global */
-    font-family: var(--font-sans) !important;
+/* The navigation is built by header.js, so without script nothing reserves its height. */
+html:not(.js) {
+    --nav-height: 0px;
 }
 
-.coal,
-.navy,
-.ayu,
-.rust {
-    --bg: var(--qail-bg);
-    --fg: var(--qail-text);
-    --sidebar-bg: #0d1117;
-    --sidebar-fg: #cbd5e1;
-    --sidebar-active: var(--qail-accent);
-    --links: var(--qail-accent);
-    --inline-code-color: #22c55e;
-    --theme-popup-bg: var(--qail-surface);
-    --theme-popup-border: var(--qail-border);
-    --quote-bg: rgba(96, 165, 250, 0.08);
-    --quote-border: var(--qail-accent);
-    --table-border-color: var(--qail-border);
-    --table-header-bg: #1b2435;
-    --searchbar-border-color: var(--qail-border);
-    --searchbar-bg: var(--qail-surface-2);
+body {
+    padding-top: var(--nav-height);
+    font-optical-sizing: auto;
+    font-size: 1.0625rem;
+    line-height: 1.55;
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
 }
 
-/* Astro-like navigation */
+::selection {
+    background: var(--blue);
+    color: #fff;
+}
+
+:focus-visible {
+    outline: 3px solid var(--blue);
+    outline-offset: 3px;
+    border-radius: 4px;
+}
+
+:target {
+    scroll-margin-top: calc(var(--nav-height) + var(--menu-bar-height) + 1.5rem);
+}
+
+/* Navigation */
 .nav {
     position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    z-index: 100;
-    background: rgba(10, 10, 15, 0.8);
-    backdrop-filter: blur(20px);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    inset: 0 0 auto;
+    z-index: 200;
+    background: var(--paper);
+    border-bottom: 1px solid var(--line);
 }
 
 .nav-container {
     display: flex;
     align-items: center;
-    max-width: 100%;
-    margin: 0;
-    padding: 16px 32px;
+    justify-content: space-between;
+    gap: 2rem;
+    height: calc(var(--nav-height) - 1px);
+    padding-inline: var(--gutter);
+}
+
+.nav a {
+    text-decoration: none;
 }
 
 .nav-logo {
-    display: flex;
+    display: inline-flex;
+    flex: none;
     align-items: center;
-    gap: 8px;
-    text-decoration: none !important;
-    font-weight: 700;
-    font-size: 1.25rem;
-    color: var(--qail-text) !important;
-    margin-right: 32px;
+    gap: 0.28em;
+    color: var(--ink);
+    font-size: 2.1rem;
+    font-weight: 800;
+    letter-spacing: -0.035em;
+    line-height: 1;
 }
 
-.logo-icon {
-    display: block;
-    width: 28px;
-    height: auto;
-    object-fit: contain;
-    flex-shrink: 0;
-}
-
-.logo-text {
-    color: var(--qail-text);
-    letter-spacing: 0.01em;
+.nav-logo svg {
+    width: auto;
+    height: 1.02em;
 }
 
 .nav-links {
     display: flex;
     align-items: center;
-    gap: 32px;
+    gap: clamp(1.1rem, 1.9vw, 1.9rem);
 }
 
 .nav-links a {
-    color: var(--qail-muted) !important;
-    text-decoration: none !important;
-    font-size: 0.9rem;
-    font-weight: 500;
-    transition: var(--qail-transition);
-}
-
-.nav-links a:hover {
-    color: var(--qail-ok) !important;
-}
-
-.nav-links a.active {
-    color: var(--qail-ok) !important;
-    font-weight: 600;
-}
-
-.btn {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 10px 20px;
-    border-radius: 8px;
-    font-weight: 600;
-    font-size: 0.9rem;
-    text-decoration: none;
-    transition: var(--qail-transition);
-    cursor: pointer;
-    border: none;
+    gap: 0.45em;
+    color: var(--ink);
+    font-size: 1.0625rem;
+    font-weight: 500;
+    letter-spacing: -0.012em;
 }
 
-.btn-github {
-    background: rgba(255, 255, 255, 0.1);
-    color: var(--qail-text) !important;
+.nav-links a:hover,
+.nav-links a[aria-current="page"] {
+    color: var(--blue);
 }
 
-.btn-github:hover {
-    background: rgba(255, 255, 255, 0.15);
+.nav-mark {
+    width: 1.35em;
+    height: 1.35em;
 }
 
-.nav-actions {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-    margin-left: auto;
+.nav-arrow {
+    width: 0.78em;
+    height: 0.78em;
+    color: var(--ink-2);
+}
+
+.nav-links a:hover .nav-arrow {
+    color: inherit;
 }
 
 .mobile-toggle {
     display: none;
-    flex-direction: column;
-    gap: 6px;
+    width: 44px;
+    height: 44px;
+    margin-right: -10px;
+    padding: 0;
+    place-items: center;
+    border: 0;
     background: none;
-    border: none;
     cursor: pointer;
-    padding: 4px;
-    z-index: 200;
 }
 
-.mobile-toggle span {
+.mobile-toggle span,
+.mobile-toggle span::before {
+    display: block;
     width: 24px;
-    height: 2px;
-    background: var(--qail-text);
-    transition: var(--qail-transition);
+    height: 3px;
+    background: var(--ink);
+    transition: transform 0.2s ease;
+}
+
+.mobile-toggle span::before {
+    content: "";
+    transform: translateY(8px);
+}
+
+.mobile-toggle[aria-expanded="true"] span {
+    transform: rotate(45deg);
+}
+
+.mobile-toggle[aria-expanded="true"] span::before {
+    transform: rotate(-90deg);
 }
 
 .mobile-menu {
-    position: fixed;
-    top: 68px;
-    left: 0;
-    right: 0;
-    background: var(--qail-surface);
-    border-bottom: 1px solid var(--qail-border);
-    padding: 24px;
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-    transform: translateY(-150%);
-    transition: transform 0.3s ease-in-out;
-    z-index: 99;
-    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
-}
-
-.mobile-menu.active {
-    transform: translateY(0);
-}
-
-.mobile-menu a {
-    color: var(--qail-text) !important;
-    text-decoration: none !important;
-    font-size: 1.02rem;
-    font-weight: 500;
-    padding: 8px 0;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.14);
-}
-
-.mobile-menu a:last-child {
-    border-bottom: none;
-    color: var(--qail-accent-2) !important;
-}
-
-.mobile-menu a.active {
-    color: var(--qail-ok) !important;
-}
-
-/* Offset mdBook frame under fixed nav */
-body {
-    padding-top: var(--nav-height) !important;
-    font-family: var(--font-sans) !important;
-    font-size: 1rem !important;
-    line-height: 1.6;
-    color: var(--qail-text);
-}
-
-.sidebar {
-    top: var(--nav-height) !important;
-    height: calc(100vh - var(--nav-height)) !important;
-    background: transparent !important;
-    border-right: 1px solid rgba(255, 255, 255, 0.05);
-}
-
-/* Hide the mdBook toolbar — it creates a double-header with our nav */
-.menu-bar,
-.menu-bar-sticky-container,
-#mdbook-menu-bar-hover-placeholder {
-    display: none !important;
-}
-
-/* Compensate for hidden menu-bar */
-.page {
-    margin-block-start: 0 !important;
-    padding-top: 1.5rem !important;
-}
-
-/* Fix page wrapper background */
-.page-wrapper {
-    background-color: var(--qail-bg) !important;
-}
-
-/* Fix prev/next chapter arrows to be below our fixed nav */
-.nav-chapters {
-    top: var(--nav-height) !important;
-}
-
-/* Fix anchor scroll targets to account for our nav */
-:target {
-    scroll-margin-top: calc(var(--nav-height) + 0.5em) !important;
-}
-
-.icon-button,
-.icon-button .fa-svg {
-    color: var(--qail-muted);
-}
-
-.icon-button:hover,
-.icon-button:hover .fa-svg {
-    color: var(--qail-accent-2);
+    display: none;
 }
 
 /* Sidebar */
+.sidebar {
+    top: var(--nav-height);
+    border-right: 1px solid var(--line);
+    font-size: 0.9375rem;
+}
+
 .sidebar .sidebar-scrollbox {
-    background: transparent;
-    padding-top: 0 !important;
+    padding: 1.4rem 14px 3rem var(--gutter);
 }
 
-.sidebar a {
-    color: #94a3b8 !important;
-    padding: 0.4rem 1.5rem;
-    display: block;
-    font-size: 0.875rem;
-    transition: all 0.2s ease;
+.sidebar-iframe-inner {
+    padding: 1.4rem var(--gutter);
+    font-size: 0.9375rem;
 }
 
-.sidebar a:hover {
-    color: #cbd5e1 !important;
-}
-
-.sidebar a.active {
-    color: #ffffff !important;
-    font-weight: 600;
-}
-
-/* Sidebar Hierarchy Tree Lines (for nested sections) */
-.sidebar .section {
-    padding-inline-start: 0 !important;
-    margin-left: 1.25rem !important;
-    border-left: none; /* Trunk is drawn on li elements */
-}
-
-.sidebar .section li {
-    position: relative;
+.chapter {
     margin: 0;
+    line-height: 1.4;
 }
 
-/* Horizontal branch */
-.sidebar .section li::before {
-    content: "";
-    position: absolute;
-    top: 15px;
-    left: 0;
-    width: 10px;
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
-    z-index: 1;
+.chapter li.chapter-item {
+    margin: 0;
+    line-height: 1.4;
 }
 
-/* Vertical trunk */
-.sidebar .section li::after {
-    content: "";
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 0;
-    border-left: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-/* Perfectly terminate vertical line on last item (└─) */
-.sidebar .section li:last-child::after {
-    bottom: auto;
-    height: 16px; /* 15px top + 1px border */
-}
-
-.sidebar .section a {
-    padding-left: 1.2rem;
-}
-
-/* Main content */
-.content {
-    background: var(--qail-bg);
-}
-
-.content main {
-    max-width: 750px;
-    font-family: var(--font-sans);
-}
-
-h1,
-h2,
-h3,
-h4,
-h5,
-h6 {
-    color: #f8fafc;
-    font-family: var(--font-display);
-}
-
-h1 {
-    font-size: 2.35rem;
+.chapter li.part-title {
+    margin: 1.7rem 0 0.35rem;
+    color: var(--ink);
+    font-size: 1rem;
     font-weight: 700;
-    margin-bottom: 2rem;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.012em;
 }
 
-h2 {
-    font-size: 1.65rem;
-    border-bottom: none;
-    padding-bottom: 0;
-    margin-top: 2.5rem;
-    letter-spacing: -0.01em;
+.chapter li a {
+    position: relative;
+    padding: 0.36rem 0;
 }
 
-h3 {
-    font-size: 1.3rem;
-    color: #e2e8f0;
-    margin-top: 2rem;
+.chapter li a strong {
+    font-weight: inherit;
+    font-variant-numeric: tabular-nums;
 }
 
-p {
-    font-size: 1.05rem;
-    line-height: 1.8;
-    color: #bac2de;
+.chapter li a.active {
+    color: var(--ink);
+    font-weight: 700;
 }
 
-a {
-    color: var(--qail-accent);
-    text-decoration: none;
+/* The open square marks a node in every tree and list on the website. */
+.chapter li a.active::before {
+    content: "";
+    position: absolute;
+    top: calc(0.36rem + 0.33em);
+    left: -17px;
+    width: 9px;
+    height: 9px;
+    box-sizing: border-box;
+    border: 2px solid var(--blue);
 }
 
-a:hover {
-    color: var(--qail-accent-2);
-    text-decoration: underline;
+.chapter li a:focus-visible {
+    outline-offset: -2px;
 }
 
-/* Code */
-pre {
-    background: #0d1117 !important;
-    border: 1px solid #1e293b;
-    border-radius: 8px;
-    padding: 1.25rem !important;
-    box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.2);
+.chapter li a.current-header {
+    color: var(--blue);
 }
 
-code {
-    font-family: var(--font-mono) !important;
-    font-size: 0.9em;
-}
-
-:not(pre)>code {
-    background: rgba(255, 255, 255, 0.08);
-    color: #38bdf8;
-    padding: 0.16rem 0.4rem;
-    border-radius: 6px;
-    border: 1px solid rgba(255, 255, 255, 0.05);
-}
-
-/* Tables */
-table {
-    border-collapse: collapse;
-    width: 100%;
-    border-radius: 8px;
-    overflow: hidden;
-    margin: 2rem 0;
-}
-
-th,
-td {
-    border-top: 1px solid #1e293b;
-    border-bottom: 1px solid #1e293b;
-    padding: 0.85rem 1rem;
-    border-left: none;
-    border-right: none;
-    color: #bac2de;
-}
-
-th {
-    background: #0f172a;
-    color: #94a3b8;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    font-size: 0.75rem;
-}
-
-tr:hover {
-    background: rgba(255, 255, 255, 0.02);
-}
-
-blockquote {
-    background: linear-gradient(to right, rgba(30, 58, 138, 0.1), transparent);
-    border: 1px solid rgba(59, 130, 246, 0.2);
-    border-left: 1px solid rgba(255, 255, 255, 0.6);
-    padding: 1.2rem 1.5rem;
-    margin: 1.5rem 0;
-    border-radius: 8px;
-}
-
-blockquote p {
-    color: #e2e8f0;
-    margin: 0;
-}
-
-/* On-This-Page TOC */
 .on-this-page {
-    border-inline-start: none !important;
-    margin-left: 0 !important;
-    padding-left: 0 !important;
+    margin: 0.2rem 0 0.6rem 3px;
+    padding-left: 0;
+    border-inline-start: 0;
 }
 
-.on-this-page .chapter-item {
-    border-left: 1px solid rgba(255, 255, 255, 0.05);
-    padding-left: 0.5rem;
-    margin-left: 0.5rem;
+.chapter .section {
+    margin: 0;
+    padding-left: 14px;
+    border-left: 1px solid var(--line);
+    line-height: 1.4;
 }
 
-#searchbar {
-    background: var(--qail-surface-2) !important;
-    border: 1px solid var(--qail-border) !important;
-    border-radius: 8px !important;
-    color: var(--qail-text) !important;
+.chapter .section .section {
+    margin-left: 3px;
 }
 
-#theme-list,
-.theme-popup {
+.sidebar-resize-handle .sidebar-resize-indicator {
+    color: var(--line);
+}
+
+/* Menu bar */
+#mdbook-menu-bar-hover-placeholder {
+    display: none;
+}
+
+.page {
+    margin-block-start: 0;
+}
+
+/* mdBook's script writes an inline top while scrolling; the bar stays under the navigation instead. */
+html #mdbook-page-wrapper #mdbook-menu-bar {
+    position: sticky;
+    top: var(--nav-height) !important;
+    align-items: center;
+    flex-wrap: nowrap;
+    /* The rule crosses the resize gap to meet the sidebar's edge. */
+    margin-left: calc(0px - var(--page-padding) - var(--sidebar-resize-indicator-width));
+    padding-left: var(--sidebar-resize-indicator-width);
+    border-block-end-color: var(--line-soft);
+}
+
+.left-buttons {
+    margin: 0 0.5rem 0 calc(var(--page-padding) - 14px);
+}
+
+.right-buttons {
+    display: flex;
+    flex: none;
+    margin: 0 calc(var(--page-padding) - 14px) 0 0;
+}
+
+#mdbook-menu-bar .icon-button,
+#mdbook-menu-bar .right-buttons a {
+    display: inline-grid;
+    width: 40px;
+    height: var(--menu-bar-height);
+    padding: 0;
+    place-items: center;
+    color: var(--ink-2);
+    font-size: 1.0625rem;
+    line-height: 1;
+    transition: none;
+}
+
+#mdbook-menu-bar .fa-svg {
+    padding: 0;
+    color: inherit;
+    line-height: 1;
+    transition: none;
+}
+
+#mdbook-menu-bar .icon-button:hover,
+#mdbook-menu-bar .right-buttons a:hover {
+    color: var(--blue);
+}
+
+#mdbook-menu-bar .icon-button:focus-visible,
+#mdbook-menu-bar .right-buttons a:focus-visible {
+    outline-offset: -4px;
+}
+
+.menu-title {
+    color: var(--ink);
+    font-size: 1rem;
+    font-weight: 600;
+    letter-spacing: -0.012em;
+    text-align: left;
+}
+
+/* The books have one look, so there is nothing to pick. */
+#mdbook-menu-bar #mdbook-theme-toggle,
+#mdbook-theme-list {
     display: none !important;
 }
 
-.nav-chapters {
-    background: rgba(96, 165, 250, 0.1);
-    border-radius: 8px;
-    padding: 0.5rem 1rem;
+/* Search */
+#mdbook-search-wrapper {
+    padding-top: 1.5rem;
 }
 
-.nav-chapters:hover {
-    background: rgba(96, 165, 250, 0.16);
+#mdbook-searchbar {
+    display: block;
+    box-sizing: border-box;
+    min-height: 48px;
+    padding: 0.6rem 1.1rem;
+    border-radius: var(--radius-control);
+    font: inherit;
+    transition: none;
+}
+
+#mdbook-searchbar::placeholder {
+    color: var(--ink-2);
+    opacity: 1;
+}
+
+#mdbook-searchbar:focus {
+    outline: 3px solid var(--blue);
+    outline-offset: -1px;
+    box-shadow: none;
+}
+
+.spinner-wrapper {
+    display: grid;
+    place-items: center;
+    right: 10px;
+    background: none;
+    color: var(--blue);
+}
+
+.searchresults-outer {
+    margin-top: 1rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    overflow: hidden;
+}
+
+.searchresults-header {
+    padding: 1rem var(--inset);
+    font-weight: 600;
+    letter-spacing: -0.012em;
+}
+
+ul#mdbook-searchresults {
+    margin: 0;
+    padding: 0;
+}
+
+ul#mdbook-searchresults li {
+    margin: 0;
+    padding: 0.85rem var(--inset) 1rem;
+    border-top: 1px solid var(--line-soft);
+    border-radius: 0;
+}
+
+ul#mdbook-searchresults li:first-child {
+    border-top-color: var(--line);
+}
+
+#mdbook-searchresults a {
+    font-weight: 600;
+}
+
+#mdbook-searchresults a:hover {
+    text-decoration: underline;
+}
+
+#mdbook-searchresults a:focus-visible {
+    outline-offset: 0;
+}
+
+ul#mdbook-searchresults span.teaser {
+    margin: 0.3rem 0 0;
+    color: var(--ink-2);
+    font-size: 0.9375rem;
+    overflow-wrap: anywhere;
+}
+
+ul#mdbook-searchresults span.teaser em {
+    color: var(--ink);
+    font-weight: 700;
+}
+
+mark {
+    margin: 0;
+    padding: 0;
+    border-bottom: 2px solid var(--blue);
+    border-radius: 0;
+    color: inherit;
+}
+
+mark.fade-out {
+    border-bottom-color: transparent;
+}
+
+/* Reading column. mdBook makes .content a scroller, which clips focus outlines. */
+.content {
+    padding: clamp(2.2rem, 4.4vw, 3.6rem) 0 5rem;
+    overflow: visible;
+}
+
+.content p,
+.content ul,
+.content ol {
+    line-height: 1.6;
+}
+
+.content main > p,
+.content main > ul,
+.content main > ol {
+    max-width: 72ch;
+}
+
+.content p {
+    margin: 1.1rem 0;
+    text-wrap: pretty;
 }
 
 .content ul,
 .content ol {
-    padding-left: 1.5rem;
+    margin: 1.1rem 0;
+    padding-left: 1.3em;
 }
 
-.content li {
+.content li + li {
+    margin-top: 0.5rem;
+}
+
+.content li > ul,
+.content li > ol {
     margin: 0.5rem 0;
-    font-size: 1.05rem;
-    line-height: 1.8;
-    color: #bac2de;
 }
 
-/* Sidebar Section Headers */
-.sidebar .part-title {
-    color: #64748b;
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    padding: 2rem 1.5rem 0.5rem 1.5rem;
+.content li::marker {
+    color: var(--blue);
+}
+
+.content h1,
+.content h2,
+.content h3,
+.content h4,
+.content h5,
+.content h6 {
+    font-weight: 800;
+    letter-spacing: -0.035em;
+    line-height: 1.08;
+    text-wrap: balance;
+}
+
+.content h1 {
+    margin: 0 0 1.6rem;
+    font-size: clamp(2.4rem, 4.2vw, 3.5rem);
+    letter-spacing: -0.045em;
+    line-height: 1;
+}
+
+.content h2 {
+    margin: 4.2rem 0 1.3rem;
+    font-size: clamp(1.75rem, 2.4vw, 2.1rem);
+}
+
+.content h3 {
+    margin: 2.8rem 0 1rem;
+    font-size: 1.3rem;
+    font-weight: 700;
+    letter-spacing: -0.022em;
+    line-height: 1.2;
+}
+
+.content h4,
+.content h5,
+.content h6 {
+    margin: 2.2rem 0 0.8rem;
+    font-size: 1.0625rem;
+    font-weight: 700;
+    letter-spacing: -0.012em;
+    line-height: 1.3;
+}
+
+.content h2 + h3 {
+    margin-top: 1.8rem;
+}
+
+.content :is(h1, h2, h3, h4, h5, h6):target::before {
+    content: "";
+    width: 0.4em;
+    height: 0.4em;
+    margin: 0 0.45em 0 0;
+    border: 3px solid var(--blue);
+    vertical-align: 0.12em;
+}
+
+.content a {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.18em;
+}
+
+.content a:hover {
+    text-decoration-thickness: 2px;
+}
+
+.content a.header,
+.content a.header:hover {
+    color: inherit;
+    text-decoration: none;
+}
+
+.content hr {
+    margin: 3.6rem 0 0;
+    border: 0;
+    border-top: 1px solid var(--line);
+}
+
+.content hr + h2 {
+    margin-top: 3rem;
+}
+
+/* Landing page: the tagline is the subtitle, and the quail stands on its rule. */
+.content h1[id^="qail-"][id$="documentation"] + blockquote {
+    position: relative;
+    display: flex;
+    min-height: 196px;
+    margin: 0 0 2.6rem;
+    padding: 0 320px 2.4rem 0;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+    background: none;
+    color: var(--ink-2);
+    font-size: 1.2rem;
+}
+
+.content h1[id^="qail-"][id$="documentation"] + blockquote p {
+    line-height: 1.5;
+    text-wrap: balance;
+}
+
+.content h1[id^="qail-"][id$="documentation"] + blockquote strong {
+    font-weight: 400;
+}
+
+.content h1[id^="qail-"][id$="documentation"] + blockquote::after {
+    content: "";
+    position: absolute;
+    right: 0;
+    bottom: -5px;
+    width: 285px;
+    aspect-ratio: 1300 / 949;
+    background: url("/images/quail.webp") center / contain no-repeat;
+}
+
+/* Notes */
+.content blockquote {
+    margin: 1.6rem 0;
+    padding: 1.1rem var(--inset);
+    border: 0;
+    border-radius: var(--radius);
+}
+
+.content blockquote > :first-child {
+    margin-top: 0;
+}
+
+.content blockquote > :last-child {
+    margin-bottom: 0;
+}
+
+.content .blockquote-tag {
+    border: 1px solid var(--line);
+}
+
+.content .blockquote-tag-title {
+    gap: 0.5em;
+    margin-bottom: 0.4rem;
+    font-weight: 700;
+    letter-spacing: -0.012em;
+}
+
+.content .blockquote-tag-title svg {
+    margin-right: 0;
+}
+
+/* Code */
+code,
+kbd {
+    font-variant-ligatures: none;
+}
+
+:not(pre) > code,
+:not(pre):not(a) > .hljs {
+    padding: 0.14em 0.36em;
+    border-radius: 4px;
+    background: var(--field);
+    color: var(--ink);
+}
+
+.content a > code,
+.content a > .hljs {
+    color: var(--blue);
+}
+
+/* As on the website, code in a heading or a table is set plain. */
+.content :is(h1, h2, h3, h4, h5, h6, td, th) code,
+.sidebar .chapter code {
+    padding: 0;
+    background: none;
+    color: inherit;
+    line-height: inherit;
+}
+
+.content :is(h1, h2, h3, h4, h5, h6) code {
+    letter-spacing: -0.06em;
+}
+
+/* The copy button takes a column of its own, so no line of code runs under it. */
+.content pre {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    margin: 1.5rem 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    font-size: 1rem;
+    line-height: 1.7;
+    tab-size: 4;
+}
+
+pre > code,
+pre > code.hljs {
+    grid-row: 1;
+    grid-column: 1;
+    padding: 1.05rem var(--inset) 1.15rem;
+    border-radius: var(--radius);
+    background: none;
+    color: var(--ink);
+}
+
+pre > code:focus-visible {
+    outline-offset: -3px;
+    border-radius: var(--radius);
+}
+
+pre > .result {
+    grid-row: 2;
+    grid-column: 1 / -1;
     margin: 0;
+    border-top: 1px solid var(--line);
 }
 
-::selection {
-    background: rgba(96, 165, 250, 0.3);
+pre > .buttons {
+    position: static;
+    grid-row: 1;
+    grid-column: 2;
+    padding: 6px 6px 6px 0;
+    color: var(--ink-2);
+    visibility: visible;
+    opacity: 1;
+    transition: none;
 }
 
-@media (max-width: 768px) {
-    .nav-container {
-        padding: 14px 16px;
+pre > .buttons button,
+pre > .buttons button.clip-button {
+    position: relative;
+    display: grid;
+    width: 44px;
+    height: 44px;
+    margin: 0;
+    padding: 0;
+    place-items: center;
+    border: 0;
+    background: none;
+    color: var(--ink-2);
+    font-size: 1.125rem;
+    line-height: 1;
+    transition: none;
+}
+
+pre > .buttons button[hidden] {
+    display: none;
+}
+
+/* Run and show-hidden-lines lie over the code, and only while the block is in use. */
+pre > .buttons button:not(.clip-button) {
+    position: absolute;
+    top: 6px;
+    right: 50px;
+    background: var(--paper);
+    opacity: 0;
+}
+
+pre > .buttons .play-button:not([hidden], .hidden) + button {
+    right: 94px;
+}
+
+pre:hover > .buttons button,
+pre:focus-within > .buttons button {
+    opacity: 1;
+}
+
+pre > .buttons button:hover {
+    color: var(--blue);
+}
+
+pre > .buttons button :hover {
+    background: none;
+    color: inherit;
+}
+
+pre > .buttons button:focus-visible {
+    outline-offset: -4px;
+}
+
+pre > .buttons button.clip-button::before,
+pre > .buttons button.clip-button:hover::before {
+    content: "";
+    width: 21px;
+    height: 21px;
+    background: currentColor;
+    filter: none;
+    mask: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linejoin="round"><rect x="8.5" y="2.5" width="13" height="13" rx="2"/><path d="M15.5 15.5v4a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2h4"/></svg>') center / contain no-repeat;
+}
+
+pre > .buttons button.clip-button.tooltipped {
+    color: var(--blue);
+}
+
+pre > .buttons button.clip-button.tooltipped::before {
+    mask-image: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2.6"><path d="m4 12.5 5.5 5.5L20.5 6.5"/></svg>');
+}
+
+.tooltiptext {
+    top: 50%;
+    right: calc(100% + 2px);
+    left: auto;
+    margin: 0;
+    padding: 0.4rem 0.65rem;
+    border-radius: 6px;
+    background: var(--ink);
+    color: var(--paper);
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    font-style: normal;
+    font-weight: 500;
+    line-height: 1.2;
+    white-space: nowrap;
+    transform: translateY(-50%);
+}
+
+.boring {
+    opacity: 1;
+    color: var(--ink-2);
+}
+
+/* Three code colours: keywords, strings, comments. The first rule clears whichever
+   highlight sheet mdBook enabled for a stored theme. */
+.hljs [class^="hljs-"] {
+    background: none;
+    color: inherit;
+    font-style: normal;
+    font-weight: inherit;
+}
+
+.hljs .hljs-keyword,
+.hljs .hljs-literal,
+.hljs .hljs-selector-tag {
+    color: var(--blue);
+    font-weight: 700;
+}
+
+.hljs .hljs-string,
+.hljs .hljs-addition {
+    color: var(--green);
+}
+
+.hljs .hljs-comment,
+.hljs .hljs-quote {
+    color: var(--ink-2);
+}
+
+.hljs .hljs-deletion {
+    color: var(--red);
+}
+
+.hljs .hljs-section,
+.hljs .hljs-strong {
+    font-weight: 700;
+}
+
+kbd {
+    padding: 0.2em 0.5em;
+    border-color: var(--line);
+    background: var(--field);
+    box-shadow: none;
+    line-height: 1.3;
+}
+
+/* Tables */
+.table-wrapper {
+    margin: 1.7rem 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+}
+
+table {
+    width: 100%;
+    margin: 0;
+    font-size: 1rem;
+    line-height: 1.5;
+}
+
+table td,
+table thead th {
+    padding: 0.85rem 0.9rem;
+    border: 0;
+    vertical-align: top;
+}
+
+/* A column alignment set in Markdown arrives as an inline style and still wins. */
+table thead th {
+    color: var(--ink-2);
+    font-size: 0.95rem;
+    font-weight: 500;
+    text-align: left;
+    white-space: nowrap;
+}
+
+table :is(td, th):first-child {
+    padding-left: var(--inset);
+}
+
+table :is(td, th):last-child {
+    padding-right: var(--inset);
+}
+
+table td:first-child {
+    font-weight: 600;
+}
+
+table thead tr {
+    border: 0;
+}
+
+table tbody tr {
+    border-top: 1px solid var(--line-soft);
+}
+
+table tbody tr:first-child {
+    border-top-color: var(--line);
+}
+
+/* Chapter arrows */
+.nav-chapters {
+    top: calc(var(--nav-height) + var(--menu-bar-height));
+    font-size: 1.5rem;
+    transition: none;
+}
+
+.nav-chapters:hover {
+    background: none;
+    transition: none;
+}
+
+.nav-chapters:focus-visible {
+    outline-offset: -6px;
+}
+
+.nav-wrapper {
+    margin-block-start: 4rem;
+}
+
+.mobile-nav-chapters {
+    display: grid;
+    box-sizing: border-box;
+    height: 48px;
+    place-items: center;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-control);
+    background: none;
+    font-size: 1.25rem;
+}
+
+.mobile-nav-chapters:hover {
+    border-color: var(--ink);
+}
+
+/* Keyboard help */
+#mdbook-help-popup {
+    padding: 1.4rem var(--inset);
+    border-radius: var(--radius);
+    box-shadow: none;
+}
+
+.mdbook-help-title {
+    margin: 0 0 0.4rem;
+    font-size: 1.3rem;
+    font-weight: 700;
+    letter-spacing: -0.022em;
+}
+
+@media (max-width: 1080px) {
+    :root {
+        --nav-height: 64px;
+    }
+
+    .nav-logo {
+        font-size: 1.75rem;
     }
 
     .nav-links {
         display: none;
     }
 
-    .btn-icon-only-mobile .btn-text {
-        display: none;
-    }
-
-    .btn-icon-only-mobile {
-        padding: 8px;
-    }
-
     .mobile-toggle {
-        display: flex;
+        display: grid;
+    }
+
+    .mobile-menu.active {
+        position: fixed;
+        inset: var(--nav-height) 0 0;
+        z-index: 190;
+        display: grid;
+        align-content: start;
+        padding: 12px var(--gutter) 48px;
+        overflow-y: auto;
+        background: var(--paper);
+    }
+
+    .mobile-menu a {
+        padding: 0.72rem 0;
+        border-bottom: 1px solid var(--line-soft);
+        color: var(--ink);
+        font-size: 1.35rem;
+        font-weight: 700;
+        letter-spacing: -0.03em;
+        text-decoration: none;
+    }
+
+    .mobile-menu a[aria-current="page"] {
+        color: var(--blue);
+    }
+}
+
+@media (max-width: 700px) {
+    :root,
+    html:not(.js) {
+        --gutter: 16px;
+        --page-padding: 16px;
+        --inset: 18px;
+    }
+
+    .content h2 {
+        margin-top: 3.4rem;
+    }
+
+    .content pre {
+        font-size: 0.9375rem;
+    }
+
+    /* The width follows the column count, so two columns fit and wider tables scroll in their panel. */
+    table :is(td, th) {
+        min-width: 7.4rem;
+    }
+
+    table :is(td, th):last-child:nth-child(n + 3) {
+        min-width: 13rem;
+    }
+
+    .menu-title {
+        font-size: 0.9375rem;
+    }
+
+    .chapter li a.active::before {
+        left: -13px;
+    }
+
+    .content h1[id^="qail-"][id$="documentation"] + blockquote {
+        min-height: 0;
+        padding: 0 0 212px;
+        font-size: 1.0625rem;
+    }
+
+    .content h1[id^="qail-"][id$="documentation"] + blockquote::after {
+        width: 250px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation: none !important;
+        transition: none !important;
+    }
+}
+
+@media print {
+    .nav,
+    .mobile-menu,
+    pre > .buttons {
+        display: none !important;
+    }
+
+    body {
+        padding-top: 0;
+    }
+
+    .content pre {
+        display: block;
     }
 }

@@ -7,8 +7,8 @@ language = "en"
 build-dir = "../../dev.qail.io/public/docs"
 
 [output.html]
-default-theme = "coal"
-preferred-dark-theme = "coal"
+default-theme = "light"
+preferred-dark-theme = "light"
 git-repository-url = "https://github.com/qail-io/qail"
 edit-url-template = "https://github.com/qail-io/qail/edit/main/docs/{path}"
 additional-css = ["theme/custom.css"]
