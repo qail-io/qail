@@ -4069,8 +4069,10 @@ fn split_resource_tokens(content: &str) -> Result<Vec<String>, String> {
 ///   with_check $$ EXPR $$
 /// ```
 ///
-/// Both `using` and `with_check` are optional. The `$$` delimiters may span
-/// multiple lines (same pattern as views / functions).
+/// Both `using` and `with_check` are optional and may share a line. The `$$`
+/// delimiters may span multiple lines (same pattern as views / functions).
+/// Anything else after a closing `$$` is an error: text left out here is an
+/// access rule the database never gets.
 fn parse_policy<'a, I: Iterator<Item = &'a str>>(
     first_line: &str,
     lines: &mut std::iter::Peekable<I>,
@@ -4118,27 +4120,83 @@ fn parse_policy<'a, I: Iterator<Item = &'a str>>(
         if is_policy_header_clause(trimmed) {
             let clause_parts: Vec<&str> = trimmed.split_whitespace().collect();
             parse_policy_clause_tokens(&clause_parts, &mut policy, trimmed)?;
-        } else if trimmed.starts_with("using ") || trimmed.starts_with("with_check ") {
-            let is_using = trimmed.starts_with("using ");
-            let keyword = if is_using { "using " } else { "with_check " };
-            let after_keyword = trimmed.strip_prefix(keyword).unwrap_or("").trim();
-
-            let body = extract_dollar_body(after_keyword, lines)?;
-            // Preserve policy predicate text as-is. Parsing/re-serialization can
-            // alter semantics for complex predicates.
-            let expr = Expr::Named(body);
-
-            if is_using {
-                policy.using = Some(expr);
-            } else {
-                policy.with_check = Some(expr);
-            }
+        } else if policy_expr_clause(trimmed).is_some() {
+            parse_policy_expr_clauses(trimmed, lines, &mut policy)?;
         } else {
             return Err(format!("Unknown policy continuation line: {}", trimmed));
         }
     }
 
     Ok(policy)
+}
+
+/// `using ..` / `with_check ..` split into its keyword and the text after it.
+fn policy_expr_clause(text: &str) -> Option<(&'static str, &str)> {
+    ["using", "with_check"].into_iter().find_map(|keyword| {
+        let after = text.strip_prefix(keyword)?.strip_prefix(' ')?;
+        Some((keyword, after.trim()))
+    })
+}
+
+/// Read the `using` / `with_check` clauses that start on one line.
+fn parse_policy_expr_clauses<'a, I: Iterator<Item = &'a str>>(
+    first: &'a str,
+    lines: &mut std::iter::Peekable<I>,
+    policy: &mut RlsPolicy,
+) -> Result<(), String> {
+    let mut rest = first;
+    while !is_blank_or_qail_comment(rest) {
+        let Some((keyword, after_keyword)) = policy_expr_clause(rest) else {
+            return Err(format!(
+                "policy '{}' has trailing content after closing delimiter: {}",
+                policy.name, rest
+            ));
+        };
+        let (body, after_body) = extract_dollar_body(after_keyword, lines)
+            .map_err(|err| format!("policy '{}' {}: {}", policy.name, keyword, err))?;
+        let clause = if keyword == "using" {
+            &mut policy.using
+        } else {
+            &mut policy.with_check
+        };
+        // Preserve policy predicate text as-is. Parsing/re-serialization can
+        // alter semantics for complex predicates.
+        if clause.replace(Expr::Named(body)).is_some() {
+            return Err(format!(
+                "duplicate policy clause '{}' on '{}'",
+                keyword, policy.name
+            ));
+        }
+        if policy_parse_310() {
+            break;
+        }
+        rest = after_body.trim();
+    }
+    Ok(())
+}
+
+thread_local! {
+    static POLICY_PARSE_310: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with policies read as qail 3.1.0 and earlier read them: whatever
+/// follows a clause's closing `$$` on its line is ignored. That reading is
+/// wrong (`using $$ a $$ with_check $$ b $$` lost its `with_check`), but
+/// migration receipts stored by those releases hold checksums of it. Only
+/// receipt checks use this, to recognise an unchanged file applied by them.
+pub fn with_qail_310_policy_parse<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            POLICY_PARSE_310.with(|flag| flag.set(self.0));
+        }
+    }
+    let _restore = Restore(POLICY_PARSE_310.with(|flag| flag.replace(true)));
+    f()
+}
+
+fn policy_parse_310() -> bool {
+    POLICY_PARSE_310.with(std::cell::Cell::get)
 }
 
 fn is_policy_header_clause(trimmed: &str) -> bool {
@@ -4261,11 +4319,12 @@ fn parse_policy_target(target_str: &str) -> Result<PolicyTarget, String> {
     }
 }
 
-/// Extract text between `$$` markers, consuming continuation lines if needed.
+/// The text between `$$` markers, consuming continuation lines if needed, and
+/// what follows the closing marker on its line.
 fn extract_dollar_body<'a, I: Iterator<Item = &'a str>>(
-    first_part: &str,
+    first_part: &'a str,
     lines: &mut std::iter::Peekable<I>,
-) -> Result<String, String> {
+) -> Result<(String, &'a str), String> {
     // Strip leading $$
     let after_open = first_part
         .strip_prefix("$$")
@@ -4274,7 +4333,7 @@ fn extract_dollar_body<'a, I: Iterator<Item = &'a str>>(
 
     if let Some(pos) = after_open.find("$$") {
         // Single-line: $$ body $$
-        Ok(after_open[..pos].trim().to_string())
+        Ok((after_open[..pos].trim().to_string(), &after_open[pos + 2..]))
     } else {
         // Multi-line: collect until closing $$
         let mut body = after_open.to_string();
@@ -4285,12 +4344,12 @@ fn extract_dollar_body<'a, I: Iterator<Item = &'a str>>(
                     body.push('\n');
                 }
                 body.push_str(before);
-                break;
+                return Ok((body.trim().to_string(), &line[pos + 2..]));
             }
             body.push('\n');
             body.push_str(line);
         }
-        Ok(body.trim().to_string())
+        Err("missing closing delimiter $$".to_string())
     }
 }
 #[cfg(test)]
@@ -7181,6 +7240,60 @@ policy docs_select on docs
 "#;
         let err = parse_qail(input).expect_err("unknown policy continuation should fail");
         assert!(err.contains("Unknown policy continuation line: usng $$ true $$"));
+    }
+
+    /// `(using, with_check)` of the one policy whose clause lines are `clauses`.
+    fn policy_clauses(clauses: &str) -> Result<(Option<String>, Option<String>), String> {
+        let schema = parse_qail(&format!("policy p on docs for all\n{clauses}\n"))?;
+        assert_eq!(schema.policies.len(), 1);
+        let text = |expr: &Option<Expr>| expr.as_ref().map(|expr| expr.to_string());
+        let policy = &schema.policies[0];
+        Ok((text(&policy.using), text(&policy.with_check)))
+    }
+
+    #[test]
+    fn test_parse_policy_reads_both_clauses_of_one_line() {
+        let both = Ok((Some("a = 1".to_string()), Some("b = 2".to_string())));
+        for clauses in [
+            "  using $$ a = 1 $$ with_check $$ b = 2 $$",
+            "  using $$a = 1$$with_check $$b = 2$$",
+            "  with_check $$ b = 2 $$ using $$ a = 1 $$",
+            "  using $$\n    a = 1\n  $$ with_check $$\n    b = 2\n  $$",
+            "  using $$ a = 1 $$ -- who reads\n  with_check $$ b = 2 $$ # who writes",
+            "  using $$ a = 1 $$\n  with_check $$ b = 2 $$",
+        ] {
+            assert_eq!(policy_clauses(clauses), both, "{clauses}");
+        }
+    }
+
+    #[test]
+    fn test_parse_policy_rejects_what_it_would_not_keep() {
+        for (clauses, reason) in [
+            (
+                "  using $$ a = 1 $$ to app_user",
+                "trailing content after closing delimiter: to app_user",
+            ),
+            (
+                "  using $$\n  a = 1 $$ and b = 2",
+                "trailing content after closing delimiter: and b = 2",
+            ),
+            ("  using $$ a = 1", "missing closing delimiter $$"),
+            (
+                "  using $$ a = 1\npolicy q on docs for select",
+                "missing closing delimiter $$",
+            ),
+            (
+                "  using $$ a = 1 $$\n  using $$ b = 2 $$",
+                "duplicate policy clause 'using'",
+            ),
+            (
+                "  with_check $$ a = 1 $$ with_check $$ b = 2 $$",
+                "duplicate policy clause 'with_check'",
+            ),
+        ] {
+            let err = policy_clauses(clauses).expect_err(clauses);
+            assert!(err.contains(reason), "{clauses}: {err}");
+        }
     }
 
     #[test]

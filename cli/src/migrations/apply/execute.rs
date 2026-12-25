@@ -389,13 +389,11 @@ pub async fn migrate_apply(url: &str, options: MigrateApplyOptions<'_>) -> Resul
                 stored_checksum,
                 &receipt_checksum,
                 legacy_receipt_checksum.as_deref(),
-                || qail_302_migration_checksums(&content, mig.phase, backfill_chunk_size),
+                || earlier_release_checksums(&content, mig.phase, backfill_chunk_size),
             )?;
             let note = match receipt {
                 ReceiptMatch::Current => "(already applied)",
-                ReceiptMatch::Qail302 => {
-                    "(already applied by qail 3.0.2, which read a CHECK in it differently)"
-                }
+                ReceiptMatch::Earlier(reading) => reading.note(),
             };
             println!(
                 "  {} {} {}",
@@ -2334,9 +2332,55 @@ fn maybe_failpoint_override(name: &str, failpoint_override: Option<&str>) -> Res
 pub(crate) enum ReceiptMatch {
     /// This release compiles the file to what was applied.
     Current,
-    /// qail 3.0.2 or earlier applied the unchanged file; this release reads
-    /// one of its CHECKs differently (see `qail_302_migration_checksums`).
-    Qail302,
+    /// An earlier release applied the unchanged file and read part of it
+    /// differently (see `earlier_release_checksums`).
+    Earlier(EarlierReading),
+}
+
+/// The parts of a migration file that earlier releases read differently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EarlierReading {
+    /// CHECK expressions, by qail 3.0.2 and earlier.
+    checks: bool,
+    /// Text after the closing `$$` of a policy clause, by qail 3.1.0 and earlier.
+    policies: bool,
+}
+
+impl EarlierReading {
+    const ALL: [Self; 3] = [
+        Self::of(true, false),
+        Self::of(false, true),
+        Self::of(true, true),
+    ];
+
+    const fn of(checks: bool, policies: bool) -> Self {
+        Self { checks, policies }
+    }
+
+    /// Runs `f` with files read this way.
+    fn read<T>(self, f: impl FnOnce() -> T) -> T {
+        use qail_core::migrate::{with_qail_302_check_parse, with_qail_310_policy_parse};
+        match (self.checks, self.policies) {
+            (true, true) => with_qail_310_policy_parse(|| with_qail_302_check_parse(f)),
+            (true, false) => with_qail_302_check_parse(f),
+            (false, true) => with_qail_310_policy_parse(f),
+            (false, false) => f(),
+        }
+    }
+
+    /// What `qail migrate apply` prints beside a file it skips. The database
+    /// holds what the earlier release read, so a lost clause is named.
+    fn note(self) -> &'static str {
+        match (self.checks, self.policies) {
+            (_, false) => "(already applied by qail 3.0.2, which read a CHECK in it differently)",
+            (false, true) => {
+                "(already applied by qail 3.1.0 or earlier, which left out the policy clause after a closing $$)"
+            }
+            (true, true) => {
+                "(already applied by qail 3.0.2, which read a CHECK in it differently and left out the policy clause after a closing $$)"
+            }
+        }
+    }
 }
 
 fn ensure_applied_checksum_matches(
@@ -2344,16 +2388,16 @@ fn ensure_applied_checksum_matches(
     stored_checksum: &str,
     expected_checksum: &str,
     legacy_expected_checksum: Option<&str>,
-    qail_302_checksums: impl FnOnce() -> Vec<String>,
+    earlier_checksums: impl FnOnce() -> Vec<(EarlierReading, String)>,
 ) -> Result<ReceiptMatch> {
     if stored_checksum == expected_checksum || legacy_expected_checksum == Some(stored_checksum) {
         return Ok(ReceiptMatch::Current);
     }
-    if qail_302_checksums()
-        .iter()
-        .any(|sum| sum == stored_checksum)
+    if let Some((reading, _)) = earlier_checksums()
+        .into_iter()
+        .find(|(_, sum)| sum == stored_checksum)
     {
-        return Ok(ReceiptMatch::Qail302);
+        return Ok(ReceiptMatch::Earlier(reading));
     }
     bail!(
         "Migration checksum drift detected for '{}': stored={}, current={}. \
@@ -2399,33 +2443,33 @@ pub(crate) fn compute_expected_migration_checksums(
     Ok(expected_checksums_for_commands(&cmds, &sql))
 }
 
-/// The checksums qail 3.0.2 and earlier stored for this file, which read
-/// CHECK expressions their own way (`qail_core::migrate::with_qail_302_check_parse`).
-/// A receipt equal to one is this unchanged file, applied by those releases:
-/// 2 engine deltas (`x IS NULL or x in [..]`) have such receipts.
-pub(crate) fn qail_302_migration_checksums(
+/// The checksums earlier releases stored for this file, where they read a part
+/// of it their own way (`qail_core::migrate::with_qail_302_check_parse` and
+/// `with_qail_310_policy_parse`). A receipt equal to one is this unchanged
+/// file, applied by such a release: 2 engine deltas (`x IS NULL or x in [..]`)
+/// and 3 more (`using $$ a $$ with_check $$ a $$`) have such receipts.
+pub(crate) fn earlier_release_checksums(
     content: &str,
     phase: MigrationPhase,
     backfill_chunk_size: usize,
-) -> Vec<String> {
+) -> Vec<(EarlierReading, String)> {
     if phase == MigrationPhase::Backfill
         && matches!(
             parse_backfill_spec(content, backfill_chunk_size),
             Ok(Some(_))
         )
     {
-        // A chunked backfill's checksum is its text; no CHECK is parsed.
+        // A chunked backfill's checksum is its text; nothing in it is parsed.
         return Vec::new();
     }
-    qail_core::migrate::with_qail_302_check_parse(|| {
-        let cmds = parse_qail_to_commands_strict(content).ok()?;
-        let sql = commands_to_sql(&cmds);
-        Some(vec![
-            stable_cmds_checksum(&cmds),
-            crate::time::md5_hex(&sql),
-        ])
-    })
-    .unwrap_or_default()
+    let mut sums = Vec::new();
+    for reading in EarlierReading::ALL {
+        if let Ok(cmds) = reading.read(|| parse_qail_to_commands_strict(content)) {
+            sums.push((reading, stable_cmds_checksum(&cmds)));
+            sums.push((reading, crate::time::md5_hex(&commands_to_sql(&cmds))));
+        }
+    }
+    sums
 }
 
 fn active_contract_baseline_group(applied_migrations: &HashMap<String, String>) -> Option<String> {
@@ -2494,8 +2538,9 @@ fn validate_receipts_against_local(
             compute_expected_migration_checksums(&content, mig.phase, backfill_chunk_size)?;
         if stored_checksum == &expected_checksum.current
             || expected_checksum.legacy.as_ref() == Some(stored_checksum)
-            || qail_302_migration_checksums(&content, mig.phase, backfill_chunk_size)
-                .contains(stored_checksum)
+            || earlier_release_checksums(&content, mig.phase, backfill_chunk_size)
+                .iter()
+                .any(|(_, sum)| sum == stored_checksum)
         {
             continue;
         }
@@ -2655,8 +2700,11 @@ mod tests {
         should_run_apply_lock_risk_preflight, split_schema_ident, strip_optional_if_exists_prefix,
         validate_receipts_against_local, verify_applied_commands_effects,
     };
+    use super::{
+        EarlierReading, ReceiptMatch, compute_expected_migration_checksums,
+        earlier_release_checksums,
+    };
     use super::{ExpectedForeignKeyConstraint, LiveForeignKeyConstraint};
-    use super::{ReceiptMatch, compute_expected_migration_checksums, qail_302_migration_checksums};
     use crate::migrations::apply::MigrationFile;
     use crate::migrations::apply::types::{MigrateDirection, MigrationPhase};
     use crate::migrations::{EnforcementMode, MigrationPolicy, ReceiptValidationMode};
@@ -2721,7 +2769,7 @@ mod tests {
     #[test]
     fn applied_checksum_mismatch_fails() {
         let err = ensure_applied_checksum_matches("001_init.up.qail", "abc", "def", None, || {
-            vec!["ghi".to_string()]
+            vec![(EarlierReading::of(true, false), "ghi".to_string())]
         })
         .expect_err("mismatch must fail");
         assert!(
@@ -2754,10 +2802,10 @@ mod tests {
                 QAIL_302_RECEIPT,
                 &expected.current,
                 expected.legacy.as_deref(),
-                || qail_302_migration_checksums(QAIL_302_APPLIED, MigrationPhase::Expand, 5000),
+                || earlier_release_checksums(QAIL_302_APPLIED, MigrationPhase::Expand, 5000),
             )
             .unwrap(),
-            ReceiptMatch::Qail302
+            ReceiptMatch::Earlier(EarlierReading::of(true, false))
         );
 
         // An edited file matches neither reading.
@@ -2770,10 +2818,86 @@ mod tests {
                 QAIL_302_RECEIPT,
                 &expected.current,
                 expected.legacy.as_deref(),
-                || qail_302_migration_checksums(&edited, MigrationPhase::Expand, 5000),
+                || earlier_release_checksums(&edited, MigrationPhase::Expand, 5000),
             )
             .is_err()
         );
+    }
+
+    /// A policy whose `with_check` shares a line with `using`, beside a CHECK
+    /// whose parse changed after qail 3.0.2. The literals are the checksums
+    /// each release computes for this exact file.
+    const ONE_LINE_POLICY: &str = "table t {
+  id INT primary_key
+  status TEXT check(status IS NULL or status in [a, b]) check_name t_status_check
+}
+policy t_rw on t for all
+  using $$ true $$ with_check $$ status = 'a' $$
+";
+
+    #[test]
+    fn applied_checksum_accepts_receipts_that_miss_a_policy_clause() {
+        let matched = |content: &str, stored: &str| {
+            let expected =
+                compute_expected_migration_checksums(content, MigrationPhase::Expand, 5000)
+                    .unwrap();
+            assert_ne!(expected.current, stored, "the policy parse changed");
+            ensure_applied_checksum_matches(
+                "t/expand.qail",
+                stored,
+                &expected.current,
+                expected.legacy.as_deref(),
+                || earlier_release_checksums(content, MigrationPhase::Expand, 5000),
+            )
+        };
+        // What 3.1.0 stored is the file without the clause it ignored.
+        let kept = ONE_LINE_POLICY.replace(" with_check $$ status = 'a' $$", "");
+        assert_eq!(
+            compute_expected_migration_checksums(&kept, MigrationPhase::Expand, 5000)
+                .unwrap()
+                .current,
+            "3fe8c8df014350b9263e8138152da003"
+        );
+        let edited = ONE_LINE_POLICY.replace("status = 'a'", "status = 'b'");
+        for (release, stored, reading) in [
+            (
+                "3.1.0",
+                "3fe8c8df014350b9263e8138152da003",
+                EarlierReading::of(false, true),
+            ),
+            (
+                "3.0.2",
+                "9ff0b47d8026f102c25a0de21d5994fb",
+                EarlierReading::of(true, true),
+            ),
+        ] {
+            assert_eq!(
+                matched(ONE_LINE_POLICY, stored).unwrap(),
+                ReceiptMatch::Earlier(reading),
+                "{release}"
+            );
+            assert!(reading.note().contains("left out the policy clause"));
+            // That release never read the clause, so an edit inside it passes
+            // as it did then; an edit elsewhere is drift.
+            assert!(matched(&edited, stored).is_ok(), "{release}");
+            let drifted = ONE_LINE_POLICY.replace("[a, b]", "[a, b, c]");
+            assert!(matched(&drifted, stored).is_err(), "{release}");
+        }
+    }
+
+    #[test]
+    fn a_refused_policy_names_its_reason() {
+        for content in [
+            "policy p on t for all\n  using $$ true $$ to app_user\n",
+            "alter t add note:text\npolicy p on t for all\n  using $$ true $$ to app_user\n",
+        ] {
+            let err = parse_qail_to_commands_strict(content).expect_err(content);
+            assert!(
+                format!("{err:#}")
+                    .contains("trailing content after closing delimiter: to app_user"),
+                "{err:#}"
+            );
+        }
     }
 
     #[test]

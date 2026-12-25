@@ -95,15 +95,16 @@ pub(crate) fn parse_qail_to_commands_strict(content: &str) -> Result<Vec<Qail>> 
         return compile_parser_schema_strict(&schema);
     }
 
-    if let Ok(schema) = parse_qail(content) {
-        return compile_migrate_schema_strict(&schema);
-    }
+    let parse_err = match parse_qail(content) {
+        Ok(schema) => return compile_migrate_schema_strict(&schema),
+        Err(err) => err,
+    };
 
     if let Some(cmds) = parse_explicit_apply_commands(content)? {
         return Ok(cmds);
     }
 
-    bail!("Could not parse migration into strict AST commands")
+    bail!("Could not parse migration into strict AST commands: {parse_err}")
 }
 
 /// Render compiled commands back to SQL text (for receipts/checksums/guards).
@@ -1434,9 +1435,10 @@ fn compile_non_explicit_apply_segment(segment: &str) -> Result<Vec<Qail>> {
         return Ok(Vec::new());
     }
 
-    if let Ok(schema) = parse_qail(trimmed) {
-        return compile_migrate_schema_strict(&schema);
-    }
+    let parse_err = match parse_qail(trimmed) {
+        Ok(schema) => return compile_migrate_schema_strict(&schema),
+        Err(err) => err,
+    };
 
     if let Ok(schema) = Schema::parse(trimmed) {
         return compile_parser_schema_strict(&schema);
@@ -1444,8 +1446,9 @@ fn compile_non_explicit_apply_segment(segment: &str) -> Result<Vec<Qail>> {
 
     let first_line = trimmed.lines().next().unwrap_or("<empty>");
     bail!(
-        "unsupported command block in explicit apply mode starting with '{}'",
-        first_line
+        "unsupported command block in explicit apply mode starting with '{}': {}",
+        first_line,
+        parse_err
     )
 }
 
