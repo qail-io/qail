@@ -2,6 +2,7 @@
 
 use crate::colors::*;
 use crate::migrations::EnforcementMode;
+use crate::migrations::apply::split_schema_ident;
 use anyhow::{Result, anyhow};
 use qail_core::ast::{Action, Expr, JoinKind, Qail};
 use qail_pg::driver::PgDriver;
@@ -14,6 +15,8 @@ const GIB: i64 = 1024 * 1024 * 1024;
 enum LockLevel {
     None,
     ShareUpdateExclusive,
+    /// Blocks writes for as long as an index build runs.
+    Share,
     AccessExclusive,
 }
 
@@ -22,6 +25,7 @@ impl std::fmt::Display for LockLevel {
         match self {
             Self::None => write!(f, "NONE"),
             Self::ShareUpdateExclusive => write!(f, "SHARE UPDATE EXCLUSIVE"),
+            Self::Share => write!(f, "SHARE"),
             Self::AccessExclusive => write!(f, "ACCESS EXCLUSIVE"),
         }
     }
@@ -57,16 +61,16 @@ pub async fn preflight_lock_risk(
     let mut risky = Vec::<RiskEntry>::new();
 
     for (idx, cmd) in cmds.iter().enumerate() {
-        let lock_level = lock_level_for_action(cmd.action);
+        let (lock_level, table) = lock_target(cmd);
         if matches!(lock_level, LockLevel::None) {
             continue;
         }
 
-        let stats = if let Some(existing) = stats_cache.get(&cmd.table) {
+        let stats = if let Some(existing) = stats_cache.get(table) {
             *existing
         } else {
-            let fetched = fetch_table_stats(driver, &cmd.table).await?;
-            stats_cache.insert(cmd.table.clone(), fetched);
+            let fetched = fetch_table_stats(driver, table).await?;
+            stats_cache.insert(table.to_string(), fetched);
             fetched
         };
 
@@ -76,7 +80,7 @@ pub async fn preflight_lock_risk(
             risky.push(RiskEntry {
                 step: idx + 1,
                 action: cmd.action,
-                table: cmd.table.clone(),
+                table: table.to_string(),
                 lock_level,
                 est_rows: stats.est_rows,
                 total_bytes: stats.total_bytes,
@@ -139,6 +143,18 @@ pub async fn preflight_lock_risk(
     }
 }
 
+/// The lock a command takes, and the table it takes it on.
+fn lock_target(cmd: &Qail) -> (LockLevel, &str) {
+    match (cmd.action, cmd.index_def.as_deref()) {
+        // An index command names its table in the definition; `table` is empty.
+        (Action::Index, Some(index)) if index.concurrently => {
+            (LockLevel::ShareUpdateExclusive, &index.table)
+        }
+        (Action::Index, Some(index)) => (LockLevel::Share, &index.table),
+        _ => (lock_level_for_action(cmd.action), &cmd.table),
+    }
+}
+
 fn lock_level_for_action(action: Action) -> LockLevel {
     match action {
         Action::Drop
@@ -155,7 +171,8 @@ fn lock_level_for_action(action: Action) -> LockLevel {
         | Action::DropCol
         | Action::RenameCol
         | Action::Truncate => LockLevel::AccessExclusive,
-        Action::Index | Action::DropIndex => LockLevel::ShareUpdateExclusive,
+        Action::Index => LockLevel::Share,
+        Action::DropIndex => LockLevel::ShareUpdateExclusive,
         _ => LockLevel::None,
     }
 }
@@ -164,6 +181,7 @@ fn lock_weight(level: LockLevel) -> u8 {
     match level {
         LockLevel::None => 0,
         LockLevel::ShareUpdateExclusive => 55,
+        LockLevel::Share => 70,
         LockLevel::AccessExclusive => 85,
     }
 }
@@ -210,6 +228,9 @@ fn risk_reason(level: LockLevel, stats: TableStats, score: u8, max_score: u8) ->
         LockLevel::AccessExclusive if stats.total_bytes >= 512 * MIB => {
             Some("ACCESS EXCLUSIVE lock on large relation may cause lock waits".to_string())
         }
+        LockLevel::Share if stats.est_rows >= 100_000 || stats.total_bytes >= 512 * MIB => {
+            Some("an index build blocks writes to the table until it ends".to_string())
+        }
         LockLevel::ShareUpdateExclusive if stats.est_rows >= 20_000_000 => {
             Some("table is very large; maintenance lock window is risky".to_string())
         }
@@ -233,6 +254,7 @@ async fn fetch_table_stats(driver: &mut PgDriver, table: &str) -> Result<TableSt
 }
 
 fn lock_risk_stats_cmd(table: &str) -> Qail {
+    let (schema, table) = split_schema_ident(table);
     Qail::get("pg_class")
         .table_alias("c")
         .columns_expr([
@@ -244,7 +266,7 @@ fn lock_risk_stats_cmd(table: &str) -> Qail {
             },
         ])
         .join(JoinKind::Inner, "pg_namespace n", "n.oid", "c.relnamespace")
-        .where_eq("n.nspname", "public")
+        .where_eq("n.nspname", schema)
         .where_eq("c.relname", table)
         .in_vals("c.relkind", ["r", "p", "m"])
         .limit(1)
@@ -328,9 +350,10 @@ fn format_bytes(n: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        LockLevel, TableStats, lock_level_for_action, lock_risk_stats_cmd, risk_reason, risk_score,
-        table_stats_from_row,
+        LockLevel, TableStats, lock_level_for_action, lock_risk_stats_cmd, lock_target,
+        risk_reason, risk_score, table_stats_from_row,
     };
+    use crate::migrations::apply::parse_qail_to_commands_strict;
     use qail_core::ast::Action;
 
     #[test]
@@ -339,11 +362,42 @@ mod tests {
             lock_level_for_action(Action::AlterType),
             LockLevel::AccessExclusive
         );
-        assert_eq!(
-            lock_level_for_action(Action::Index),
-            LockLevel::ShareUpdateExclusive
-        );
         assert_eq!(lock_level_for_action(Action::Get), LockLevel::None);
+    }
+
+    #[test]
+    fn an_index_build_locks_the_table_it_indexes() {
+        let cmds = parse_qail_to_commands_strict(
+            "index idx_t_a on t (a)\nunique index concurrently uq_t_b on t (b)\n",
+        )
+        .unwrap();
+        let targets: Vec<_> = cmds.iter().map(lock_target).collect();
+        assert_eq!(
+            targets,
+            [
+                (LockLevel::Share, "t"),
+                (LockLevel::ShareUpdateExclusive, "t"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_index_build_is_flagged_by_the_size_of_its_table() {
+        let flagged = |level, est_rows, total_bytes| {
+            let stats = TableStats {
+                est_rows,
+                total_bytes,
+            };
+            risk_reason(level, stats, risk_score(level, stats), 90).is_some()
+        };
+        let mib = 1024 * 1024;
+        // A table created in the same file has no stats yet.
+        assert!(!flagged(LockLevel::Share, 0, 0));
+        assert!(!flagged(LockLevel::Share, 99_999, 200 * mib));
+        assert!(flagged(LockLevel::Share, 100_000, 10 * mib));
+        // Never analyzed: no row count, but a size.
+        assert!(flagged(LockLevel::Share, 0, 512 * mib));
+        assert!(!flagged(LockLevel::ShareUpdateExclusive, 100_000, 10 * mib));
     }
 
     #[test]
@@ -400,5 +454,22 @@ mod tests {
             sql.contains("PG_TOTAL_RELATION_SIZE(c.oid)"),
             "stats query should encode relation-size function as an AST expression, got: {sql}"
         );
+    }
+
+    #[test]
+    fn lock_risk_stats_query_looks_in_the_schema_the_table_names() {
+        let params = |table: &str| {
+            let (_, params) =
+                qail_pg::protocol::AstEncoder::encode_cmd_sql(&lock_risk_stats_cmd(table))
+                    .expect("stats query encodes");
+            params
+                .into_iter()
+                .flatten()
+                .map(|value| String::from_utf8(value).expect("text parameter"))
+                .take(2)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(params("tickets"), ["public", "tickets"]);
+        assert_eq!(params("archive.tickets"), ["archive", "tickets"]);
     }
 }

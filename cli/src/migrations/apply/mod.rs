@@ -21,6 +21,8 @@ pub(crate) mod types;
 pub(crate) use codegen::{commands_to_sql, parse_qail_to_commands_strict};
 pub(crate) use discovery::discover_migrations;
 pub use execute::{MigrateApplyOptions, migrate_apply};
-pub(crate) use execute::{compute_expected_migration_checksums, earlier_release_checksums};
+pub(crate) use execute::{
+    compute_expected_migration_checksums, earlier_release_checksums, split_schema_ident,
+};
 pub(crate) use types::MigrationFile;
 pub use types::{ApplyPhase, MigrateDirection};
