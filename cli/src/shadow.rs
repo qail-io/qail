@@ -17,12 +17,12 @@ use crate::introspection::{
     IntrospectedConstraintIdentity, IntrospectedForeignKey, IntrospectedForeignKeyReference,
     IntrospectedKeyColumn, IntrospectedUniqueConstraint, fetch_constraint_catalog,
     fetch_nulls_not_distinct_indexes, introspect_temporal_constraints,
-    introspected_column_generation, is_simple_index_column, is_trivial_not_null_check,
-    is_unique_index_definition, mark_period_foreign_key, parse_check_expr, parse_index_parts,
-    parse_pg_constraint_fk_action, resolve_introspected_foreign_key,
-    resolve_introspected_unique_constraint, resolve_qualified_introspected_foreign_key,
-    server_version_num, sort_introspected_key_columns, sort_qualified_introspected_key_columns,
-    table_hierarchy_cmd, table_hierarchy_marker, unique_constraint_with_nulls_not_distinct,
+    introspected_column_generation, is_simple_index_column, is_unique_index_definition,
+    mark_period_foreign_key, parse_check_expr, parse_index_parts, parse_pg_constraint_fk_action,
+    resolve_introspected_foreign_key, resolve_introspected_unique_constraint,
+    resolve_qualified_introspected_foreign_key, server_version_num, sort_introspected_key_columns,
+    sort_qualified_introspected_key_columns, table_hierarchy_cmd, table_hierarchy_marker,
+    unique_constraint_with_nulls_not_distinct,
 };
 use crate::util::{parse_pg_url, redact_url};
 
@@ -593,7 +593,7 @@ mod tests {
     }
 
     #[test]
-    fn shadow_check_introspection_skips_multi_column_and_trivial_checks() {
+    fn shadow_check_introspection_keeps_a_not_null_check() {
         let attnums = std::collections::HashMap::from([
             (("bookings".to_string(), 1), "start_date".to_string()),
             (("bookings".to_string(), 2), "end_date".to_string()),
@@ -624,10 +624,20 @@ mod tests {
             "bookings",
             "start_date",
             "bookings_start_date_check",
-            "start_date IS NOT NULL",
+            "(start_date IS NOT NULL)",
         );
 
-        assert!(schema.tables["bookings"].columns[0].check.is_none());
+        // Equal to what schema.qail declares, so the diff sees no change.
+        let declared = qail_core::migrate::parse_qail(
+            "table bookings {\n  start_date TEXT check(start_date IS NOT NULL) check_name bookings_start_date_check\n}\n",
+        )
+        .unwrap();
+        let live = &schema.tables["bookings"].columns[0].check;
+        assert!(live.is_some());
+        assert_eq!(
+            format!("{live:?}"),
+            format!("{:?}", declared.tables["bookings"].columns[0].check)
+        );
     }
 
     #[test]
@@ -1426,9 +1436,6 @@ pub async fn introspect_schema(driver: &mut PgDriver) -> Result<Schema> {
             continue;
         };
         let check_clause = required_shadow_metadata_string(&row, 3, "check expression")?;
-        if is_trivial_not_null_check(&check_clause) {
-            continue;
-        };
         let Some(expr) = parse_check_expr(&check_clause, "") else {
             continue;
         };
@@ -2109,10 +2116,6 @@ fn apply_shadow_column_check(
     constraint_name: &str,
     check_clause: &str,
 ) {
-    if is_trivial_not_null_check(check_clause) {
-        return;
-    }
-
     let Some(expr) = parse_check_expr(check_clause, column_name) else {
         return;
     };

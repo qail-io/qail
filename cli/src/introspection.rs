@@ -1528,12 +1528,19 @@ async fn inspect_postgres(url: &str) -> Result<(Schema, Vec<String>)> {
         check_column_map.insert(constraint, (table, column));
     }
 
+    // information_schema lists every NOT NULL column as a CHECK as well. Only
+    // pg_constraint tells one from a real `CHECK (x IS NOT NULL)`.
+    let check_names: std::collections::HashSet<&str> = constraint_catalog
+        .check_states
+        .keys()
+        .map(|(_, name)| name.as_str())
+        .collect();
+
     for row in &check_rows {
         let constraint_name = row.text(0);
         let check_clause = row.text(1);
 
-        // Skip trivial auto-generated NOT NULL checks only.
-        if is_trivial_not_null_check(&check_clause) {
+        if !check_names.contains(constraint_name.as_str()) {
             continue;
         }
 
@@ -3249,20 +3256,6 @@ fn normalize_comment_text(s: &str) -> String {
         .join(" ")
 }
 
-pub(crate) fn is_trivial_not_null_check(check_clause: &str) -> bool {
-    let normalized = check_clause
-        .replace(['(', ')'], " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_uppercase();
-
-    normalized.ends_with("IS NOT NULL")
-        && !normalized.contains(" AND ")
-        && !normalized.contains(" OR ")
-        && normalized.split_whitespace().count() <= 4
-}
-
 pub(crate) fn parse_pg_constraint_fk_action(code: &str) -> FkAction {
     match code {
         "c" => FkAction::Cascade,
@@ -4129,6 +4122,52 @@ mod tests {
             unique_constraint_with_nulls_not_distinct("handles_handle_key", plain, false),
             IntrospectedUniqueConstraint::Single { .. }
         ));
+    }
+
+    /// Creates and drops one uniquely named table in `public`.
+    #[tokio::test]
+    #[ignore = "Requires PostgreSQL at QAIL_TEST_DB_URL"]
+    async fn live_pull_keeps_a_check_that_says_not_null() {
+        let url = std::env::var("QAIL_TEST_DB_URL").expect("QAIL_TEST_DB_URL");
+        let mut driver = PgDriver::connect_url(&url).await.expect("connect");
+        let table = format!(
+            "not_null_checks_{}_{}",
+            std::process::id(),
+            crate::time::timestamp_version()
+        );
+        driver
+            .execute_simple(&format!(
+                "CREATE TABLE {table} (id INT PRIMARY KEY, plain INT NOT NULL, \
+                 owner INT CONSTRAINT {table}_owner_set CHECK (owner IS NOT NULL), \
+                 both_ways INT NOT NULL CONSTRAINT {table}_both_set CHECK (both_ways IS NOT NULL))"
+            ))
+            .await
+            .expect("create table");
+        let pulled = inspect_postgres(&url).await;
+        driver
+            .execute_simple(&format!("DROP TABLE {table}"))
+            .await
+            .expect("drop table");
+
+        let (schema, _) = pulled.expect("pull");
+        let read: Vec<(&str, bool, Vec<&str>)> = schema.tables[&table]
+            .columns
+            .iter()
+            .map(|column| {
+                let names = column.checks().filter_map(|check| check.name.as_deref());
+                (column.name.as_str(), column.nullable, names.collect())
+            })
+            .collect();
+        let (owner_set, both_set) = (format!("{table}_owner_set"), format!("{table}_both_set"));
+        assert_eq!(
+            read,
+            [
+                ("id", false, vec![]),
+                ("plain", false, vec![]),
+                ("owner", true, vec![owner_set.as_str()]),
+                ("both_ways", false, vec![both_set.as_str()]),
+            ]
+        );
     }
 
     #[test]
