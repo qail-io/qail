@@ -392,7 +392,7 @@ pub async fn migrate_apply(url: &str, options: MigrateApplyOptions<'_>) -> Resul
                 || earlier_release_checksums(&content, mig.phase, backfill_chunk_size),
             )?;
             let note = match receipt {
-                ReceiptMatch::Current => "(already applied)",
+                ReceiptMatch::Current => "(already applied)".to_string(),
                 ReceiptMatch::Earlier(reading) => reading.note(),
             };
             println!(
@@ -1041,7 +1041,7 @@ async fn verify_applied_commands_effects(
     );
 }
 
-fn split_schema_ident(name: &str) -> (&str, &str) {
+pub(crate) fn split_schema_ident(name: &str) -> (&str, &str) {
     if let Some((schema, object)) = name.rsplit_once('.') {
         let schema = schema.trim();
         let object = object.trim();
@@ -2344,42 +2344,77 @@ pub(crate) struct EarlierReading {
     checks: bool,
     /// Text after the closing `$$` of a policy clause, by qail 3.1.0 and earlier.
     policies: bool,
+    /// `unique index` on the line after another index, by qail 3.1.0 and earlier.
+    indexes: bool,
 }
 
 impl EarlierReading {
-    const ALL: [Self; 3] = [
-        Self::of(true, false),
-        Self::of(false, true),
-        Self::of(true, true),
+    /// Fewest parts first, so a match names only what was read differently.
+    const ALL: [Self; 7] = [
+        Self::of(true, false, false),
+        Self::of(false, true, false),
+        Self::of(false, false, true),
+        Self::of(true, true, false),
+        Self::of(true, false, true),
+        Self::of(false, true, true),
+        Self::of(true, true, true),
     ];
 
-    const fn of(checks: bool, policies: bool) -> Self {
-        Self { checks, policies }
+    const fn of(checks: bool, policies: bool, indexes: bool) -> Self {
+        Self {
+            checks,
+            policies,
+            indexes,
+        }
     }
 
     /// Runs `f` with files read this way.
     fn read<T>(self, f: impl FnOnce() -> T) -> T {
         use qail_core::migrate::{with_qail_302_check_parse, with_qail_310_policy_parse};
-        match (self.checks, self.policies) {
-            (true, true) => with_qail_310_policy_parse(|| with_qail_302_check_parse(f)),
-            (true, false) => with_qail_302_check_parse(f),
-            (false, true) => with_qail_310_policy_parse(f),
-            (false, false) => f(),
+        use qail_core::parser::schema::with_qail_310_index_parse;
+        let f = || {
+            if self.indexes {
+                with_qail_310_index_parse(f)
+            } else {
+                f()
+            }
+        };
+        let f = || {
+            if self.policies {
+                with_qail_310_policy_parse(f)
+            } else {
+                f()
+            }
+        };
+        if self.checks {
+            with_qail_302_check_parse(f)
+        } else {
+            f()
         }
     }
 
     /// What `qail migrate apply` prints beside a file it skips. The database
-    /// holds what the earlier release read, so a lost clause is named.
-    fn note(self) -> &'static str {
-        match (self.checks, self.policies) {
-            (_, false) => "(already applied by qail 3.0.2, which read a CHECK in it differently)",
-            (false, true) => {
-                "(already applied by qail 3.1.0 or earlier, which left out the policy clause after a closing $$)"
-            }
-            (true, true) => {
-                "(already applied by qail 3.0.2, which read a CHECK in it differently and left out the policy clause after a closing $$)"
-            }
-        }
+    /// holds what the earlier release read, so each difference is named.
+    fn note(self) -> String {
+        let release = if self.checks { "3.0.2" } else { "3.1.0" };
+        let differences: Vec<&str> = [
+            (self.checks, "read a CHECK in it differently"),
+            (
+                self.policies,
+                "left out the policy clause after a closing $$",
+            ),
+            (
+                self.indexes,
+                "gave the `unique` of an index line to the index above it",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(applies, difference)| applies.then_some(difference))
+        .collect();
+        format!(
+            "(already applied by qail {release} or earlier, which {})",
+            differences.join(" and ")
+        )
     }
 }
 
@@ -2444,8 +2479,8 @@ pub(crate) fn compute_expected_migration_checksums(
 }
 
 /// The checksums earlier releases stored for this file, where they read a part
-/// of it their own way (`qail_core::migrate::with_qail_302_check_parse` and
-/// `with_qail_310_policy_parse`). A receipt equal to one is this unchanged
+/// of it their own way (`with_qail_302_check_parse`, `with_qail_310_policy_parse`
+/// and `with_qail_310_index_parse`). A receipt equal to one is this unchanged
 /// file, applied by such a release: 2 engine deltas (`x IS NULL or x in [..]`)
 /// and 3 more (`using $$ a $$ with_check $$ a $$`) have such receipts.
 pub(crate) fn earlier_release_checksums(
@@ -2769,7 +2804,7 @@ mod tests {
     #[test]
     fn applied_checksum_mismatch_fails() {
         let err = ensure_applied_checksum_matches("001_init.up.qail", "abc", "def", None, || {
-            vec![(EarlierReading::of(true, false), "ghi".to_string())]
+            vec![(EarlierReading::of(true, false, false), "ghi".to_string())]
         })
         .expect_err("mismatch must fail");
         assert!(
@@ -2805,7 +2840,7 @@ mod tests {
                 || earlier_release_checksums(QAIL_302_APPLIED, MigrationPhase::Expand, 5000),
             )
             .unwrap(),
-            ReceiptMatch::Earlier(EarlierReading::of(true, false))
+            ReceiptMatch::Earlier(EarlierReading::of(true, false, false))
         );
 
         // An edited file matches neither reading.
@@ -2863,12 +2898,12 @@ policy t_rw on t for all
             (
                 "3.1.0",
                 "3fe8c8df014350b9263e8138152da003",
-                EarlierReading::of(false, true),
+                EarlierReading::of(false, true, false),
             ),
             (
                 "3.0.2",
                 "9ff0b47d8026f102c25a0de21d5994fb",
-                EarlierReading::of(true, true),
+                EarlierReading::of(true, true, false),
             ),
         ] {
             assert_eq!(
@@ -2883,6 +2918,39 @@ policy t_rw on t for all
             let drifted = ONE_LINE_POLICY.replace("[a, b]", "[a, b, c]");
             assert!(matched(&drifted, stored).is_err(), "{release}");
         }
+    }
+
+    #[test]
+    fn applied_checksum_accepts_receipts_of_swapped_index_lines() {
+        let pair = "index idx_t_a on t (a)\nunique index uq_t_b on t (b)\n";
+        let checksum = |content: &str| {
+            compute_expected_migration_checksums(content, MigrationPhase::Expand, 5000)
+                .unwrap()
+                .current
+        };
+        let matched = |content: &str, stored: &str| {
+            ensure_applied_checksum_matches(
+                "t/expand.qail",
+                stored,
+                &checksum(content),
+                None,
+                || earlier_release_checksums(content, MigrationPhase::Expand, 5000),
+            )
+        };
+
+        // What 3.1.0 built from the pair, written the way it read it.
+        let stored = checksum("index idx_t_a on t (a) unique\nindex uq_t_b on t (b)\n");
+        assert_ne!(checksum(pair), stored);
+        let reading = EarlierReading::of(false, false, true);
+        assert_eq!(
+            matched(pair, &stored).unwrap(),
+            ReceiptMatch::Earlier(reading)
+        );
+        assert_eq!(
+            reading.note(),
+            "(already applied by qail 3.1.0 or earlier, which gave the `unique` of an index line to the index above it)"
+        );
+        assert!(matched(&pair.replace("(b)", "(c)"), &stored).is_err());
     }
 
     #[test]

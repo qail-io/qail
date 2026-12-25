@@ -715,10 +715,9 @@ fn strip_keyword_pair_ci<'a>(input: &'a str, first: &str, second: &str) -> Optio
 }
 
 fn strip_keyword_ci<'a>(input: &'a str, keyword: &str) -> Option<&'a str> {
-    if input.len() < keyword.len() {
-        return None;
-    }
-    let (head, tail) = input.split_at(keyword.len());
+    // `get`: the keyword's length can fall inside a multi-byte character.
+    let head = input.get(..keyword.len())?;
+    let tail = &input[keyword.len()..];
     if !head.eq_ignore_ascii_case(keyword) {
         return None;
     }
@@ -1279,6 +1278,38 @@ fn parse_schema_item(input: &str) -> IResult<&str, SchemaItem> {
     Ok((rest, SchemaItem::Table(table)))
 }
 
+/// `unique index ..` on one line: an index of its own, not the trailing
+/// `unique` of the index above it.
+fn starts_unique_index(input: &str) -> bool {
+    strip_keyword_ci(input, "unique")
+        .and_then(|rest| strip_keyword_ci(rest.trim_start_matches([' ', '\t']), "index"))
+        .is_some()
+}
+
+thread_local! {
+    static INDEX_PARSE_310: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with index lines read as qail 3.1.0 and earlier read them: the
+/// `unique` of a `unique index ..` line went to the index line above it. That
+/// reading is wrong, but migration receipts stored by those releases hold
+/// checksums of it. Only receipt checks use this, to recognise an unchanged
+/// file applied by them.
+pub fn with_qail_310_index_parse<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            INDEX_PARSE_310.with(|flag| flag.set(self.0));
+        }
+    }
+    let _restore = Restore(INDEX_PARSE_310.with(|flag| flag.replace(true)));
+    f()
+}
+
+fn index_parse_310() -> bool {
+    INDEX_PARSE_310.with(std::cell::Cell::get)
+}
+
 /// Parse an index line: `index <name> on <table> (<col1>, <col2>) [unique]`
 fn parse_index(input: &str) -> IResult<&str, IndexDef> {
     let (input, _) = tag_no_case("index")(input)?;
@@ -1290,9 +1321,15 @@ fn parse_index(input: &str) -> IResult<&str, IndexDef> {
     let (input, table) = identifier(input)?;
     let (input, _) = nom_ws0(input)?;
     let (input, _) = char('(')(input)?;
-    let (input, cols_str) = parenthesized_content(input)?;
-    let (input, _) = nom_ws0(input)?;
-    let (input, unique_tag) = opt(tag_no_case("unique")).parse(input)?;
+    let (after_columns, cols_str) = parenthesized_content(input)?;
+    let (input, _) = nom_ws0(after_columns)?;
+    let gap = &after_columns[..after_columns.len() - input.len()];
+    let (input, unique_tag) =
+        if gap.contains('\n') && starts_unique_index(input) && !index_parse_310() {
+            (input, None)
+        } else {
+            opt(tag_no_case("unique")).parse(input)?
+        };
 
     let columns = split_top_level_csv(cols_str).map_err(|_| {
         nom::Err::Error(nom::error::Error::new(
@@ -1761,6 +1798,44 @@ mod tests {
             index.to_sql(),
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_docs_search ON docs (regexp_replace(title, ')', '', 'g'), lower(slug))"
         );
+    }
+
+    #[test]
+    fn test_index_leaves_unique_index_on_a_later_line_alone() {
+        // `unique index ..` belongs to the brace format; this parser has no such
+        // item, so it must refuse the file and not move the word up a line.
+        for gap in ["\n", "\n\n  ", "  \r\n\t"] {
+            let input = format!("index idx_a on t (a){gap}unique index uq_b on t (b)");
+            let err = Schema::parse(&input).expect_err(&input);
+            assert!(
+                err.contains("Unexpected content: 'unique index uq_b"),
+                "{err}"
+            );
+        }
+
+        for (input, unique) in [
+            (
+                "index idx_a on t (a) unique\nindex idx_b on t (b)",
+                [true, false],
+            ),
+            (
+                "index idx_a on t (a)\n  unique\nindex idx_b on t (b)",
+                [true, false],
+            ),
+            (
+                "index idx_a on t (a)\nindex idx_b on t (b) unique",
+                [false, true],
+            ),
+            // A multi-byte character where `unique` would end.
+            (
+                "index idx_a on t (a)\n# caf\u{e9}\nindex idx_b on t (b)",
+                [false, false],
+            ),
+        ] {
+            let schema = Schema::parse(input).expect(input);
+            let read: Vec<bool> = schema.indexes.iter().map(|index| index.unique).collect();
+            assert_eq!(read, unique, "{input}");
+        }
     }
 
     #[test]

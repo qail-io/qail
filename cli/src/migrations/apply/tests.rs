@@ -627,6 +627,33 @@ drop table _qail_queue
     }
 
     #[test]
+    fn adjacent_index_lines_keep_their_own_uniqueness() {
+        let input = "\
+index idx_t_a on t (a)
+unique index uq_t_b on t (b)
+unique index uq_t_c on t (c)
+index idx_t_d on t (d)
+";
+        let cmds = parse_qail_to_commands_strict(input).expect("index lines should compile");
+        let read: Vec<(&str, bool)> = cmds
+            .iter()
+            .map(|cmd| {
+                let index = cmd.index_def.as_deref().expect("index command");
+                (index.name.as_str(), index.unique)
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("idx_t_a", false),
+                ("uq_t_b", true),
+                ("uq_t_c", true),
+                ("idx_t_d", false),
+            ]
+        );
+    }
+
+    #[test]
     fn test_parse_qail_to_commands_strict_normalizes_drop_if_exists_hints() {
         let input = r#"
 drop index if exists idx_qail_queue_ref
