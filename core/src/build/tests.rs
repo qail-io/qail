@@ -5207,3 +5207,252 @@ fn migrations_dir_follows_the_nearest_declaring_config() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// ── Replaying the migrations directory over the pulled schema ────────────
+
+/// Merge `files` (path under the migrations directory, content) into `pulled`.
+fn merge_files(
+    label: &str,
+    pulled: &str,
+    files: &[(&str, &str)],
+) -> (Schema, Result<usize, String>) {
+    let root = migrations_dir_scratch(label);
+    for (path, content) in files {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("migration dir");
+        std::fs::write(&file, content).expect("write migration");
+    }
+    let mut schema = Schema::parse(pulled).expect("pulled schema parses");
+    let merged = schema.merge_migrations(root.to_str().expect("utf8 temp path"));
+    let _ = std::fs::remove_dir_all(&root);
+    (schema, merged)
+}
+
+const PULLED_USERS: &str = "table users {\n  id UUID\n  name TEXT\n}\n";
+
+#[test]
+fn merge_removes_a_table_a_later_migration_drops() {
+    for drop in [
+        "drop table operators confirm",
+        "drop operators confirm",
+        "drop table if exists operators",
+    ] {
+        let (schema, merged) = merge_files(
+            "drop-table",
+            PULLED_USERS,
+            &[
+                ("001_init/up.qail", "table operators {\n  id UUID\n}\n"),
+                ("002_drop/expand.qail", drop),
+            ],
+        );
+        merged.expect("merges");
+        assert!(!schema.has_table("operators"), "{drop}");
+        assert!(schema.has_table("users"));
+    }
+}
+
+#[test]
+fn merge_applies_pending_column_drops_and_renames() {
+    for (hint, gone, kept) in [
+        ("drop column users.name", "name", "id"),
+        ("drop users.name confirm", "name", "id"),
+        ("rename users.name -> users.full_name", "name", "full_name"),
+        // `alter` lines make the migrator read the file in segments.
+        (
+            "alter users add full_name:text\n\ndrop column users.name\n",
+            "name",
+            "full_name",
+        ),
+    ] {
+        let (schema, merged) = merge_files(
+            "drop-column",
+            PULLED_USERS,
+            &[("001_x/contract.qail", hint)],
+        );
+        merged.expect("merges");
+        let users = schema.table("users").expect("users stays");
+        assert!(!users.has_column(gone), "{hint}: '{gone}' must be gone");
+        assert!(users.has_column(kept), "{hint}: '{kept}' must exist");
+    }
+}
+
+#[test]
+fn merge_rename_already_in_the_pull_keeps_the_pulled_column() {
+    let (schema, merged) = merge_files(
+        "rename-applied",
+        "table users {\n  id UUID\n  full_name VARCHAR(80)\n}\n",
+        &[
+            (
+                "001_init/up.qail",
+                "table users {\n  id UUID\n  name TEXT\n}\n",
+            ),
+            (
+                "002_rename/expand.qail",
+                "rename users.name -> users.full_name",
+            ),
+        ],
+    );
+    merged.expect("merges");
+    let users = schema.table("users").expect("users");
+    assert!(!users.has_column("name"));
+    assert_eq!(
+        users.column_type("full_name"),
+        Some(&ColumnType::Varchar(Some(80)))
+    );
+}
+
+#[test]
+fn merge_keeps_a_view_dropped_and_declared_in_one_file() {
+    let (schema, merged) = merge_files(
+        "view",
+        "table users {\n  id UUID\n}\nview v_users $$\n  SELECT id FROM users\n$$\nview v_gone $$\n  SELECT id FROM users\n$$\n",
+        &[(
+            "001_view/expand.qail",
+            "view v_users $$\n  SELECT id FROM users WHERE id IS NOT NULL\n$$\n\ndrop view v_users confirm\ndrop view v_gone confirm\n",
+        )],
+    );
+    merged.expect("merges");
+    assert!(schema.has_table("v_users"));
+    assert!(!schema.has_table("v_gone"));
+}
+
+#[test]
+fn merge_reads_no_drop_inside_a_function_body() {
+    let (schema, merged) = merge_files(
+        "function-body",
+        PULLED_USERS,
+        &[(
+            "001_fn/expand.qail",
+            "function sweep() returns void language plpgsql $$\nBEGIN\ndrop table users;\nEND;\n$$\n",
+        )],
+    );
+    merged.expect("merges");
+    assert!(schema.has_table("users"));
+}
+
+#[test]
+fn merge_never_applies_rollback_files() {
+    let (schema, merged) = merge_files(
+        "down",
+        "table users {\n  id UUID\n  name TEXT\n  phone TEXT\n}\n",
+        &[
+            ("001_users.up.qail", PULLED_USERS),
+            ("001_users.down.qail", "drop table users\n"),
+            ("002_phone.down.sql", "ALTER TABLE users DROP COLUMN phone;"),
+        ],
+    );
+    merged.expect("merges");
+    let users = schema.table("users").expect("users stays");
+    assert!(users.has_column("phone"));
+}
+
+#[test]
+fn merge_keeps_the_pulled_type_and_carries_on() {
+    for restated in [
+        "table users {\n  id UUID\n  name TEXT[]\n}\n",
+        "alter users add name:_text",
+    ] {
+        let (schema, merged) = merge_files(
+            "pulled-type",
+            PULLED_USERS,
+            &[
+                ("001_users/up.qail", restated),
+                ("002_phone/expand.qail", "alter users add phone:text"),
+            ],
+        );
+        merged.expect("an applied migration cannot stop the merge");
+        let users = schema.table("users").expect("users");
+        assert_eq!(users.column_type("name"), Some(&ColumnType::Text));
+        assert!(
+            users.has_column("phone"),
+            "{restated}: later migration lost"
+        );
+    }
+}
+
+#[test]
+fn merge_rejects_two_migrations_that_disagree_on_a_type() {
+    let (_, merged) = merge_files(
+        "disagree",
+        PULLED_USERS,
+        &[
+            ("001_phone/expand.qail", "alter users add phone:text"),
+            ("002_phone/expand.qail", "alter users add phone:uuid"),
+        ],
+    );
+    let err = merged.expect_err("neither type is known to be live");
+    assert!(
+        err.contains("conflicting column type for 'users.phone'"),
+        "{err}"
+    );
+}
+
+#[test]
+fn merge_takes_the_type_of_a_column_dropped_and_added_again() {
+    let (schema, merged) = merge_files(
+        "readd",
+        PULLED_USERS,
+        &[
+            ("001_drop/contract.qail", "drop column users.name"),
+            ("002_add/expand.qail", "alter users add name:uuid"),
+        ],
+    );
+    merged.expect("merges");
+    assert_eq!(
+        schema.table("users").expect("users").column_type("name"),
+        Some(&ColumnType::Uuid)
+    );
+}
+
+#[test]
+fn merge_starts_after_the_contract_baseline() {
+    let (schema, merged) = merge_files(
+        "baseline",
+        PULLED_USERS,
+        &[
+            ("001_init/up.qail", "table charters {\n  id UUID\n}\n"),
+            (
+                "002_contract_baseline/expand.qail",
+                "comment on _qail_migrations \"baseline\"",
+            ),
+            ("003_phone/expand.qail", "alter users add phone:text"),
+        ],
+    );
+    merged.expect("merges");
+    assert!(
+        !schema.has_table("charters"),
+        "a migration before the baseline is history, as in `qail migrate apply`"
+    );
+    assert!(schema.table("users").expect("users").has_column("phone"));
+}
+
+#[test]
+fn merge_reads_the_catalog_name_of_an_array_type() {
+    let (schema, merged) = merge_files(
+        "array",
+        PULLED_USERS,
+        &[(
+            "001_x/expand.qail",
+            "alter users add languages:_text:default='{}'",
+        )],
+    );
+    merged.expect("merges");
+    assert_eq!(
+        schema
+            .table("users")
+            .expect("users")
+            .column_type("languages"),
+        Some(&ColumnType::Array(Box::new(ColumnType::Text)))
+    );
+}
+
+#[test]
+fn merge_rejects_a_drop_it_cannot_read() {
+    for hint in [
+        "drop table bad-name confirm",
+        "rename users.name -> people.name",
+    ] {
+        let (_, merged) = merge_files("bad-drop", PULLED_USERS, &[("001_x/contract.qail", hint)]);
+        merged.expect_err(hint);
+    }
+}

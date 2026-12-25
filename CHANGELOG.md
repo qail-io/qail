@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **A migration that cannot be merged stops the build.** `qail_core::build::validate()` printed `Migration merge failed` as a warning, checked every query against the part merged so far, and printed the success line. One applied delta kept every later one (553 of 616 folders in one consumer) out of the check. The build now fails and names the file.
+
+### Fixed
+
+- **Build validation applies the drops and renames of native migrations.** It merged additions only, so a query on a dropped table or column passed. `drop table`, `drop column`, `drop view`, the bare `drop x` forms and `rename t.a -> t.b` are now replayed in version order, read by the migrator's own parser, and a pending drop reports the queries that still use its target.
+- **Build validation starts after the last `*_contract_baseline` folder**, as `qail migrate apply` does. Tables that were removed by hand before the baseline no longer come back from the migrations that created them.
+- **An applied migration that declares another type than the database has no longer blocks the merge.** Its file cannot be edited, and no migration statement changes the type of an existing column, so the type in `schema.qail` stays and the build prints the difference. Two migrations that disagree on a column missing from `schema.qail` are still an error.
+- **Build validation skips flat rollback files** (`001_x.down.qail`, `001_x.down.sql`), which it merged like any other migration.
+- **`alter t add c:_text` is read as `TEXT[]`** in build validation, as the migrator already did.
+
 ## [3.1.0] - 2026-12-11
 
 3.0.3 was prepared on 2026-11-19 and never published. Its changes ship here.

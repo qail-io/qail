@@ -2,6 +2,7 @@
 
 use crate::ast::Expr;
 use crate::migrate::types::ColumnType;
+use crate::migrate::{MigrationHint, parse_qail};
 use crate::parser::grammar::ddl::parse_column_definition;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -62,6 +63,17 @@ pub struct ResourceSchema {
     pub provider: Option<String>,
     /// Provider-specific properties.
     pub properties: HashMap<String, String>,
+}
+
+/// Outcome of replaying the migrations directory over a pulled schema.
+#[derive(Debug, Default)]
+pub(crate) struct MigrationMerge {
+    /// Number of schema changes made.
+    pub(crate) changes: usize,
+    /// Pulled columns a migration declares with another type; the pulled type stays.
+    pub(crate) type_notes: Vec<String>,
+    /// `(table, column)` pairs that still stand as the pull reported them.
+    pulled: HashSet<(String, String)>,
 }
 
 fn strip_schema_comments(line: &str) -> &str {
@@ -856,24 +868,47 @@ impl Schema {
     /// Scans migration directory for:
     /// - legacy SQL migrations (`up.sql` / `*.sql`)
     /// - native QAIL migrations (`up.qail` / `*.qail`)
+    ///
+    /// Files are replayed in version order, additions, drops and renames alike.
+    /// Rollback files are skipped, and so is everything up to the last
+    /// `*_contract_baseline` folder: `qail migrate apply` treats those as
+    /// history, and the pulled schema already has their result.
     pub fn merge_migrations(&mut self, migrations_dir: &str) -> Result<usize, String> {
+        self.replay_migrations(migrations_dir)
+            .map(|merge| merge.changes)
+    }
+
+    /// [`Self::merge_migrations`], with the type differences it passed over.
+    pub(crate) fn replay_migrations(
+        &mut self,
+        migrations_dir: &str,
+    ) -> Result<MigrationMerge, String> {
         use std::fs;
 
         let dir = Path::new(migrations_dir);
+        let mut merge = MigrationMerge::default();
         if !dir.exists() {
-            return Ok(0); // No migrations directory
+            return Ok(merge); // No migrations directory
+        }
+        for (table, schema) in &self.tables {
+            for column in schema.columns.keys() {
+                merge.pulled.insert((table.clone(), column.clone()));
+            }
         }
 
-        let mut merged_count = 0;
-
         // Walk migration directories (format: migrations/YYYYMMDD_name/up.sql)
-        // in version order. `read_dir` order is filesystem-dependent; sorting
-        // makes the merge deterministic — and, when a file fails to parse,
-        // makes WHICH migrations made it into the schema deterministic too.
-        let entries =
-            fs::read_dir(dir).map_err(|e| format!("Failed to read migrations dir: {}", e))?;
-        let mut paths: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        // in version order; `read_dir` order is filesystem-dependent.
+        let mut paths = fs::read_dir(dir)
+            .and_then(|entries| {
+                entries
+                    .map(|entry| entry.map(|e| e.path()))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(|e| format!("Failed to read migrations dir: {}", e))?;
         paths.sort();
+        if let Some(baseline) = paths.iter().rposition(|path| is_contract_baseline(path)) {
+            paths.drain(..=baseline);
+        }
 
         for path in paths {
             // Collect the migration file(s) to merge for this entry. A subdirectory
@@ -902,7 +937,9 @@ impl Schema {
                         continue;
                     }
                 }
-            } else if path.extension().is_some_and(|e| e == "qail" || e == "sql") {
+            } else if path.extension().is_some_and(|e| e == "qail" || e == "sql")
+                && !is_rollback_file(&path)
+            {
                 migration_files.push(path);
             } else {
                 continue;
@@ -916,20 +953,27 @@ impl Schema {
                     .map_err(|e| format!("Failed to read {}: {}", migration_file.display(), e))?;
 
                 if migration_file.extension().is_some_and(|ext| ext == "qail") {
-                    merged_count += self.parse_qail_migration(&content).map_err(|e| {
-                        format!(
-                            "Failed to parse native migration {}: {}",
-                            migration_file.display(),
-                            e
-                        )
-                    })?;
+                    let known = merge.type_notes.len();
+                    let changes = self
+                        .merge_qail_migration(&content, &mut merge)
+                        .map_err(|e| {
+                            format!(
+                                "Failed to parse native migration {}: {}",
+                                migration_file.display(),
+                                e
+                            )
+                        })?;
+                    merge.changes += changes;
+                    for note in &mut merge.type_notes[known..] {
+                        *note = format!("{}: {}", migration_file.display(), note);
+                    }
                 } else {
-                    merged_count += self.parse_sql_migration(&content);
+                    merge.changes += self.parse_sql_migration(&content);
                 }
             }
         }
 
-        Ok(merged_count)
+        Ok(merge)
     }
 
     /// Whether a migration-declared column type is an acceptable restatement
@@ -939,10 +983,8 @@ impl Schema {
     /// a delta's spelling is often less specific than what the database
     /// reports back: bare `VARCHAR` is applied as `VARCHAR(255)` and pulled
     /// back as `Varchar(Some(255))`, bare `DECIMAL` comes back with a
-    /// precision. Those are the same column, not a conflict — and erroring on
-    /// them aborts the whole merge, silently dropping every later migration
-    /// from the schema the query validator sees. The existing (pulled) type
-    /// stays; the hard error is reserved for genuinely different types.
+    /// precision. Those are the same column, not a conflict. The existing
+    /// type stays; see [`Self::keep_existing_type`] for different types.
     pub(crate) fn column_type_is_restatement(
         existing: &ColumnType,
         migration: &ColumnType,
@@ -973,21 +1015,73 @@ impl Schema {
         }
     }
 
-    /// Parse native QAIL migration content and merge tables/columns into build schema.
+    /// Decide a declaration of a column the schema already has.
+    ///
+    /// No migration statement changes the type of an existing column, so a
+    /// pulled column keeps its type and the difference is noted: the migration
+    /// may be applied, and then its file cannot be edited any more. When only
+    /// another migration declared the column, nothing says which type is live.
+    fn keep_existing_type(
+        table: &str,
+        column: &str,
+        existing: &ColumnType,
+        migration: &ColumnType,
+        merge: &mut MigrationMerge,
+    ) -> Result<(), String> {
+        if Self::column_type_is_restatement(existing, migration) {
+            return Ok(());
+        }
+        let conflict = format!(
+            "conflicting column type for '{}.{}': existing {:?}, migration {:?}",
+            table, column, existing, migration
+        );
+        if !merge
+            .pulled
+            .contains(&(table.to_string(), column.to_string()))
+        {
+            return Err(conflict);
+        }
+        merge.type_notes.push(conflict);
+        Ok(())
+    }
+
+    /// Merge one native migration into a schema no pull vouches for.
+    #[cfg(test)]
     pub(crate) fn parse_qail_migration(&mut self, qail: &str) -> Result<usize, String> {
+        self.merge_qail_migration(qail, &mut MigrationMerge::default())
+    }
+
+    /// Parse native QAIL migration content and merge it into the build schema.
+    ///
+    /// Drops and renames come first, as in `qail migrate apply`: a file that
+    /// drops a view and declares it again replaces it.
+    fn merge_qail_migration(
+        &mut self,
+        qail: &str,
+        merge: &mut MigrationMerge,
+    ) -> Result<usize, String> {
         let parsed = Schema::parse(qail)?;
         let mut changes = 0usize;
+
+        for hint in migration_hints(qail)? {
+            changes += match hint {
+                MigrationHint::Drop { target, .. } => self.apply_drop(&target, merge)?,
+                MigrationHint::Rename { from, to } => self.apply_rename(&from, &to, merge)?,
+                MigrationHint::Transform { .. } => 0,
+            };
+        }
 
         for (table_name, parsed_table) in parsed.tables {
             if let Some(existing) = self.tables.get_mut(&table_name) {
                 for (col_name, col_type) in parsed_table.columns {
                     if let Some(existing_type) = existing.columns.get(&col_name) {
-                        if !Self::column_type_is_restatement(existing_type, &col_type) {
-                            return Err(format!(
-                                "conflicting column type for '{}.{}': existing {:?}, migration {:?}",
-                                table_name, col_name, existing_type, col_type
-                            ));
-                        }
+                        Self::keep_existing_type(
+                            &table_name,
+                            &col_name,
+                            existing_type,
+                            &col_type,
+                            merge,
+                        )?;
                     } else {
                         existing.columns.insert(col_name, col_type);
                         changes += 1;
@@ -1037,12 +1131,124 @@ impl Schema {
             }
         }
 
-        changes += self.parse_explicit_qail_apply_commands(qail)?;
+        changes += self.parse_explicit_qail_apply_commands(qail, merge)?;
 
         Ok(changes)
     }
 
-    fn parse_explicit_qail_apply_commands(&mut self, qail: &str) -> Result<usize, String> {
+    /// Apply one `drop` line, reading its target as the migrator does.
+    fn apply_drop(&mut self, target: &str, merge: &mut MigrationMerge) -> Result<usize, String> {
+        let target = target.trim();
+        if DROP_KINDS_WITHOUT_COLUMNS
+            .iter()
+            .any(|kind| target.starts_with(kind))
+        {
+            return Ok(0);
+        }
+
+        let unreadable = || format!("cannot read drop target '{}'", target);
+        if let Some(view) = target
+            .strip_prefix("materialized view ")
+            .or_else(|| target.strip_prefix("view "))
+        {
+            let view = without_if_exists(view);
+            if !is_build_table_ref(view) {
+                return Err(unreadable());
+            }
+            let key = self.resolve_table_name(view).map(str::to_string);
+            return Ok(key.is_some_and(|key| self.views.remove(&key)) as usize);
+        }
+
+        let table = target.strip_prefix("table ").map(without_if_exists);
+        let column = target.strip_prefix("column ").map(without_if_exists);
+        let bare = without_if_exists(target);
+        // A bare `drop a.b` names a column, a bare `drop a` a table.
+        let Some(column) =
+            column.or_else(|| (table.is_none() && bare.contains('.')).then_some(bare))
+        else {
+            let table = table.unwrap_or(bare);
+            if !is_build_table_ref(table) {
+                return Err(unreadable());
+            }
+            let Some(key) = self.resolve_table_name(table).map(str::to_string) else {
+                return Ok(0);
+            };
+            merge.pulled.retain(|(owner, _)| *owner != key);
+            return Ok(self.tables.remove(&key).is_some() as usize);
+        };
+
+        let (table, column) = split_column_target(column).ok_or_else(unreadable)?;
+        let Some(key) = self.resolve_table_name(table).map(str::to_string) else {
+            return Ok(0);
+        };
+        let Some(schema) = self.tables.get_mut(&key) else {
+            return Ok(0);
+        };
+        schema.policies.remove(column);
+        schema.foreign_keys.retain(|fk| fk.column != column);
+        if schema.owner_column.as_deref() == Some(column) {
+            schema.owner_column = None;
+        }
+        let dropped = schema.columns.remove(column).is_some();
+        merge.pulled.remove(&(key, column.to_string()));
+        Ok(dropped as usize)
+    }
+
+    /// Apply one `rename table.from -> table.to` line. The migrator renames
+    /// columns within one table only.
+    fn apply_rename(
+        &mut self,
+        from: &str,
+        to: &str,
+        merge: &mut MigrationMerge,
+    ) -> Result<usize, String> {
+        let (Some((table, from_column)), Some((to_table, to_column))) =
+            (split_column_target(from), split_column_target(to))
+        else {
+            return Err(format!("cannot read rename '{} -> {}'", from, to));
+        };
+        if table != to_table {
+            return Err(format!("rename '{} -> {}' crosses tables", from, to));
+        }
+        let Some(key) = self.resolve_table_name(table).map(str::to_string) else {
+            return Ok(0);
+        };
+        let Some(schema) = self.tables.get_mut(&key) else {
+            return Ok(0);
+        };
+        let Some(column_type) = schema.columns.remove(from_column) else {
+            return Ok(0);
+        };
+        // The target exists already when the pull has the rename.
+        schema
+            .columns
+            .entry(to_column.to_string())
+            .or_insert(column_type);
+        if let Some(policy) = schema.policies.remove(from_column) {
+            schema
+                .policies
+                .entry(to_column.to_string())
+                .or_insert(policy);
+        }
+        for fk in &mut schema.foreign_keys {
+            if fk.column == from_column {
+                fk.column = to_column.to_string();
+            }
+        }
+        if schema.owner_column.as_deref() == Some(from_column) {
+            schema.owner_column = Some(to_column.to_string());
+        }
+        if merge.pulled.remove(&(key.clone(), from_column.to_string())) {
+            merge.pulled.insert((key, to_column.to_string()));
+        }
+        Ok(1)
+    }
+
+    fn parse_explicit_qail_apply_commands(
+        &mut self,
+        qail: &str,
+        merge: &mut MigrationMerge,
+    ) -> Result<usize, String> {
         let mut changes = 0usize;
 
         for (line_no, raw_line) in qail.lines().enumerate() {
@@ -1077,12 +1283,14 @@ impl Schema {
 
             if let Some(existing) = self.tables.get_mut(&table) {
                 if let Some(existing_type) = existing.columns.get(&column_name) {
-                    if !Self::column_type_is_restatement(existing_type, &column_type) {
-                        return Err(format!(
-                            "conflicting column type for '{}.{}': existing {:?}, migration {:?}",
-                            table, column_name, existing_type, column_type
-                        ));
-                    }
+                    Self::keep_existing_type(
+                        &table,
+                        &column_name,
+                        existing_type,
+                        &column_type,
+                        merge,
+                    )
+                    .map_err(|err| format!("Line {}: {}", line_no + 1, err))?;
                 } else {
                     existing.columns.insert(column_name, column_type);
                     changes += 1;
@@ -1229,6 +1437,88 @@ impl Schema {
 
         changes
     }
+}
+
+/// Drop targets that change nothing a query is validated against.
+const DROP_KINDS_WITHOUT_COLUMNS: [&str; 8] = [
+    "extension ",
+    "sequence ",
+    "enum ",
+    "type ",
+    "function ",
+    "policy ",
+    "trigger ",
+    "index ",
+];
+
+/// The `drop` and `rename` lines of a native migration, read by the migrator's
+/// own parser so a `drop` inside a function body stays body text.
+fn migration_hints(qail: &str) -> Result<Vec<MigrationHint>, String> {
+    let has_hint = |text: &str| {
+        text.lines()
+            .map(strip_schema_comments)
+            .any(|line| line.starts_with("drop ") || line.starts_with("rename "))
+    };
+    if !has_hint(qail) {
+        return Ok(Vec::new());
+    }
+    if let Ok(parsed) = parse_qail(qail) {
+        return Ok(parsed.migrations);
+    }
+
+    // `alter` lines are commands of their own, not schema statements: like the
+    // migrator, read the text between them.
+    let mut segments = vec![String::new()];
+    for line in qail.lines() {
+        let first_word = line.split_whitespace().next().unwrap_or_default();
+        if first_word.eq_ignore_ascii_case("alter") {
+            segments.push(String::new());
+        } else if let Some(segment) = segments.last_mut() {
+            segment.push_str(line);
+            segment.push('\n');
+        }
+    }
+    let mut hints = Vec::new();
+    for segment in segments.iter().filter(|segment| has_hint(segment)) {
+        let parsed = parse_qail(segment)
+            .map_err(|e| format!("cannot read its drop or rename lines: {}", e))?;
+        hints.extend(parsed.migrations);
+    }
+    Ok(hints)
+}
+
+fn without_if_exists(target: &str) -> &str {
+    let target = target.trim();
+    let mut words = target.splitn(3, char::is_whitespace);
+    match (words.next(), words.next(), words.next()) {
+        (Some(first), Some(second), Some(rest))
+            if first.eq_ignore_ascii_case("if") && second.eq_ignore_ascii_case("exists") =>
+        {
+            rest.trim()
+        }
+        _ => target,
+    }
+}
+
+/// Split `table.column`; the table may carry a schema name.
+fn split_column_target(target: &str) -> Option<(&str, &str)> {
+    let (table, column) = target.trim().rsplit_once('.')?;
+    (is_build_table_ref(table) && is_build_identifier(column)).then_some((table, column))
+}
+
+/// A migration folder whose application makes every earlier one history.
+fn is_contract_baseline(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with("_contract_baseline"))
+        && path.join("expand.qail").is_file()
+}
+
+/// `down.qail`, `001_users.down.qail` and their `.sql` forms.
+fn is_rollback_file(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem == "down" || stem.ends_with(".down"))
 }
 
 fn sql_migration_statements(sql: &str) -> Vec<String> {
@@ -1673,7 +1963,13 @@ fn parse_explicit_alter_add_column_line(
         Expr::Def {
             name, data_type, ..
         } => {
-            let column_type = data_type.parse::<ColumnType>().map_err(|_| {
+            // The grammar of `alter .. add` takes no `[]`, so migrations write
+            // the catalog's name for an array type: `_text` is `text[]`.
+            let array_type = data_type
+                .strip_prefix('_')
+                .map(|element| format!("{}[]", element));
+            let declared = array_type.as_deref().unwrap_or(&data_type);
+            let column_type = declared.parse::<ColumnType>().map_err(|_| {
                 format!(
                     "unknown column type '{}' for column '{}' in alter '{}'",
                     data_type, name, table

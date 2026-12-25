@@ -486,6 +486,27 @@ fn declared_migrations_dir(config: &Path) -> Result<Option<String>, String> {
     }
 }
 
+/// Merge the migrations directory into `schema`, or stop the build: against a
+/// partly merged schema, queries pass and fail for the wrong reasons.
+fn merge_migrations_or_fail(schema: &mut Schema, migrations_dir: &str) {
+    let merge = match schema.replay_migrations(migrations_dir) {
+        Ok(merge) => merge,
+        Err(e) => fail_build(format!(
+            "QAIL: Migration merge failed, no query was validated: {}",
+            e
+        )),
+    };
+    for note in &merge.type_notes {
+        println!("cargo:warning=QAIL: {}; kept the schema.qail type", note);
+    }
+    if merge.changes > 0 {
+        println!(
+            "cargo:warning=QAIL: Merged {} schema changes from migrations",
+            merge.changes
+        );
+    }
+}
+
 /// Build validation entrypoint for build.rs.
 /// Failures are reported via `cargo:warning` and process exit code 1.
 pub fn validate() {
@@ -519,19 +540,7 @@ pub fn validate() {
             match Schema::parse_file("schema.qail") {
                 Ok(mut schema) => {
                     // Merge pending migrations with pulled schema
-                    let merged = match schema.merge_migrations(&migrations_dir) {
-                        Ok(n) => n,
-                        Err(e) => {
-                            println!("cargo:warning=QAIL: Migration merge failed: {}", e);
-                            0
-                        }
-                    };
-                    if merged > 0 {
-                        println!(
-                            "cargo:warning=QAIL: Merged {} schema changes from migrations",
-                            merged
-                        );
-                    }
+                    merge_migrations_or_fail(&mut schema, &migrations_dir);
 
                     let usages = scan_all_roots(&scan_roots);
                     let diagnostics = validate_against_schema_diagnostics(&schema, &usages);
@@ -604,19 +613,7 @@ pub fn validate() {
             match Schema::parse_file("schema.qail") {
                 Ok(mut schema) => {
                     // Merge pending migrations (in case live DB doesn't have them yet)
-                    let merged = match schema.merge_migrations(&migrations_dir) {
-                        Ok(n) => n,
-                        Err(e) => {
-                            println!("cargo:warning=QAIL: Migration merge failed: {}", e);
-                            0
-                        }
-                    };
-                    if merged > 0 {
-                        println!(
-                            "cargo:warning=QAIL: Merged {} schema changes from pending migrations",
-                            merged
-                        );
-                    }
+                    merge_migrations_or_fail(&mut schema, &migrations_dir);
 
                     let usages = scan_all_roots(&scan_roots);
                     let diagnostics = validate_against_schema_diagnostics(&schema, &usages);
