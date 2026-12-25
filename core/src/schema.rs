@@ -18,6 +18,9 @@
 //! ```
 
 use crate::validator::Validator;
+use std::collections::HashMap;
+use std::sync::LazyLock;
+use std::sync::RwLock;
 
 fn strip_schema_comments(line: &str) -> &str {
     let Some(idx) = schema_comment_start(line, true) else {
@@ -237,6 +240,176 @@ impl TableDef {
         });
         self
     }
+}
+
+/// Registry of table foreign-key relationships for auto-join inference.
+#[derive(Debug, Default)]
+pub struct RelationRegistry {
+    /// Forward lookups: (from_table, to_table) -> [(from_col, to_col), ...]
+    forward: HashMap<(String, String), Vec<(String, String)>>,
+    /// Reverse lookups: to_table -> list of tables that reference it
+    reverse: HashMap<String, Vec<String>>,
+}
+
+impl RelationRegistry {
+    /// Create a new empty registry.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register a foreign-key relation from schema.
+    ///
+    /// # Arguments
+    ///
+    /// * `from_table` — Source (referencing) table.
+    /// * `from_col` — Foreign-key column in the source table.
+    /// * `to_table` — Target (referenced) table.
+    /// * `to_col` — Primary-key column in the target table.
+    pub fn register(&mut self, from_table: &str, from_col: &str, to_table: &str, to_col: &str) {
+        let entry = self
+            .forward
+            .entry((from_table.to_string(), to_table.to_string()))
+            .or_default();
+        let pair = (from_col.to_string(), to_col.to_string());
+        if !entry.iter().any(|existing| existing == &pair) {
+            entry.push(pair);
+        }
+
+        let entry = self.reverse.entry(to_table.to_string()).or_default();
+        if !entry.iter().any(|existing| existing == from_table) {
+            entry.push(from_table.to_string());
+        }
+    }
+
+    /// Lookup join columns for a relation.
+    ///
+    /// Returns `(from_col, to_col)` if the relation exists.
+    ///
+    /// # Arguments
+    ///
+    /// * `from_table` — Source table name.
+    /// * `to_table` — Target table name.
+    pub fn get(&self, from_table: &str, to_table: &str) -> Option<(&str, &str)> {
+        let options = self.get_all(from_table, to_table)?;
+        if options.len() != 1 {
+            return None;
+        }
+        let (a, b) = &options[0];
+        Some((a.as_str(), b.as_str()))
+    }
+
+    /// Lookup all join-column candidates for a relation.
+    pub fn get_all(&self, from_table: &str, to_table: &str) -> Option<&[(String, String)]> {
+        self.forward
+            .get(&(from_table.to_string(), to_table.to_string()))
+            .map(|pairs| pairs.as_slice())
+    }
+
+    /// Get all tables that reference this table (for reverse joins).
+    pub fn referencing(&self, table: &str) -> Vec<&str> {
+        self.reverse
+            .get(table)
+            .map(|v| v.iter().map(|s| s.as_str()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Load relations from a parsed build::Schema.
+    pub fn from_build_schema(schema: &crate::build::Schema) -> Self {
+        let mut registry = Self::new();
+
+        for table in schema.tables.values() {
+            for fk in &table.foreign_keys {
+                registry.register(&table.name, &fk.column, &fk.ref_table, &fk.ref_column);
+            }
+        }
+
+        registry
+    }
+}
+
+/// Global mutable registry for runtime schema loading.
+pub static RUNTIME_RELATIONS: LazyLock<RwLock<RelationRegistry>> =
+    LazyLock::new(|| RwLock::new(RelationRegistry::new()));
+
+/// Load relations from a schema.qail file into the runtime registry.
+///
+/// This function merges relations into the existing runtime relation state.
+/// Returns the number of relations parsed from `path`.
+pub fn load_schema_relations(path: &str) -> Result<usize, String> {
+    merge_schema_relations(path)
+}
+
+/// Merge relations from a schema.qail file into the runtime registry.
+///
+/// Use this when multiple schema fragments are loaded incrementally and previously
+/// registered relations should be retained.
+pub fn merge_schema_relations(path: &str) -> Result<usize, String> {
+    let schema = crate::build::Schema::parse_file(path)?;
+    let count: usize = schema
+        .tables
+        .values()
+        .map(|table| table.foreign_keys.len())
+        .sum();
+    let mut registry = RUNTIME_RELATIONS
+        .write()
+        .map_err(|e| format!("Lock error: {}", e))?;
+    for table in schema.tables.values() {
+        for fk in &table.foreign_keys {
+            registry.register(&table.name, &fk.column, &fk.ref_table, &fk.ref_column);
+        }
+    }
+
+    Ok(count)
+}
+
+/// Replace all runtime relations with relations loaded from a schema.qail file.
+///
+/// Use this for hot-reload workflows where runtime registry state should exactly
+/// match a schema snapshot.
+pub fn replace_schema_relations(path: &str) -> Result<usize, String> {
+    let schema = crate::build::Schema::parse_file(path)?;
+    let replacement = RelationRegistry::from_build_schema(&schema);
+    let count: usize = schema
+        .tables
+        .values()
+        .map(|table| table.foreign_keys.len())
+        .sum();
+    let mut registry = RUNTIME_RELATIONS
+        .write()
+        .map_err(|e| format!("Lock error: {}", e))?;
+    *registry = replacement;
+
+    Ok(count)
+}
+
+/// Lookup join info for implicit join.
+/// Returns (from_col, to_col) if relation exists.
+pub fn lookup_relation(from_table: &str, to_table: &str) -> Option<(String, String)> {
+    lookup_relation_state(from_table, to_table).ok().flatten()
+}
+
+/// Lookup join info and return an explicit error when relation metadata is ambiguous.
+pub fn lookup_relation_state(
+    from_table: &str,
+    to_table: &str,
+) -> crate::error::QailBuildResult<Option<(String, String)>> {
+    let registry = RUNTIME_RELATIONS
+        .read()
+        .map_err(|e| crate::error::QailBuildError::RelationRegistryLock(e.to_string()))?;
+    let Some(options) = registry.get_all(from_table, to_table) else {
+        return Ok(None);
+    };
+
+    if options.len() > 1 {
+        return Err(crate::error::QailBuildError::AmbiguousRelation {
+            from_table: from_table.to_string(),
+            to_table: to_table.to_string(),
+            foreign_key_count: options.len(),
+        });
+    }
+
+    let (fc, tc) = options[0].clone();
+    Ok(Some((fc, tc)))
 }
 
 #[cfg(test)]
@@ -754,178 +927,4 @@ table invoices {
             *reg = RelationRegistry::new();
         }
     }
-}
-
-use std::collections::HashMap;
-use std::sync::LazyLock;
-use std::sync::RwLock;
-
-/// Registry of table foreign-key relationships for auto-join inference.
-#[derive(Debug, Default)]
-pub struct RelationRegistry {
-    /// Forward lookups: (from_table, to_table) -> [(from_col, to_col), ...]
-    forward: HashMap<(String, String), Vec<(String, String)>>,
-    /// Reverse lookups: to_table -> list of tables that reference it
-    reverse: HashMap<String, Vec<String>>,
-}
-
-impl RelationRegistry {
-    /// Create a new empty registry.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Register a foreign-key relation from schema.
-    ///
-    /// # Arguments
-    ///
-    /// * `from_table` — Source (referencing) table.
-    /// * `from_col` — Foreign-key column in the source table.
-    /// * `to_table` — Target (referenced) table.
-    /// * `to_col` — Primary-key column in the target table.
-    pub fn register(&mut self, from_table: &str, from_col: &str, to_table: &str, to_col: &str) {
-        let entry = self
-            .forward
-            .entry((from_table.to_string(), to_table.to_string()))
-            .or_default();
-        let pair = (from_col.to_string(), to_col.to_string());
-        if !entry.iter().any(|existing| existing == &pair) {
-            entry.push(pair);
-        }
-
-        let entry = self.reverse.entry(to_table.to_string()).or_default();
-        if !entry.iter().any(|existing| existing == from_table) {
-            entry.push(from_table.to_string());
-        }
-    }
-
-    /// Lookup join columns for a relation.
-    ///
-    /// Returns `(from_col, to_col)` if the relation exists.
-    ///
-    /// # Arguments
-    ///
-    /// * `from_table` — Source table name.
-    /// * `to_table` — Target table name.
-    pub fn get(&self, from_table: &str, to_table: &str) -> Option<(&str, &str)> {
-        let options = self.get_all(from_table, to_table)?;
-        if options.len() != 1 {
-            return None;
-        }
-        let (a, b) = &options[0];
-        Some((a.as_str(), b.as_str()))
-    }
-
-    /// Lookup all join-column candidates for a relation.
-    pub fn get_all(&self, from_table: &str, to_table: &str) -> Option<&[(String, String)]> {
-        self.forward
-            .get(&(from_table.to_string(), to_table.to_string()))
-            .map(|pairs| pairs.as_slice())
-    }
-
-    /// Get all tables that reference this table (for reverse joins).
-    pub fn referencing(&self, table: &str) -> Vec<&str> {
-        self.reverse
-            .get(table)
-            .map(|v| v.iter().map(|s| s.as_str()).collect())
-            .unwrap_or_default()
-    }
-
-    /// Load relations from a parsed build::Schema.
-    pub fn from_build_schema(schema: &crate::build::Schema) -> Self {
-        let mut registry = Self::new();
-
-        for table in schema.tables.values() {
-            for fk in &table.foreign_keys {
-                registry.register(&table.name, &fk.column, &fk.ref_table, &fk.ref_column);
-            }
-        }
-
-        registry
-    }
-}
-
-/// Global mutable registry for runtime schema loading.
-pub static RUNTIME_RELATIONS: LazyLock<RwLock<RelationRegistry>> =
-    LazyLock::new(|| RwLock::new(RelationRegistry::new()));
-
-/// Load relations from a schema.qail file into the runtime registry.
-///
-/// This function merges relations into the existing runtime relation state.
-/// Returns the number of relations parsed from `path`.
-pub fn load_schema_relations(path: &str) -> Result<usize, String> {
-    merge_schema_relations(path)
-}
-
-/// Merge relations from a schema.qail file into the runtime registry.
-///
-/// Use this when multiple schema fragments are loaded incrementally and previously
-/// registered relations should be retained.
-pub fn merge_schema_relations(path: &str) -> Result<usize, String> {
-    let schema = crate::build::Schema::parse_file(path)?;
-    let count: usize = schema
-        .tables
-        .values()
-        .map(|table| table.foreign_keys.len())
-        .sum();
-    let mut registry = RUNTIME_RELATIONS
-        .write()
-        .map_err(|e| format!("Lock error: {}", e))?;
-    for table in schema.tables.values() {
-        for fk in &table.foreign_keys {
-            registry.register(&table.name, &fk.column, &fk.ref_table, &fk.ref_column);
-        }
-    }
-
-    Ok(count)
-}
-
-/// Replace all runtime relations with relations loaded from a schema.qail file.
-///
-/// Use this for hot-reload workflows where runtime registry state should exactly
-/// match a schema snapshot.
-pub fn replace_schema_relations(path: &str) -> Result<usize, String> {
-    let schema = crate::build::Schema::parse_file(path)?;
-    let replacement = RelationRegistry::from_build_schema(&schema);
-    let count: usize = schema
-        .tables
-        .values()
-        .map(|table| table.foreign_keys.len())
-        .sum();
-    let mut registry = RUNTIME_RELATIONS
-        .write()
-        .map_err(|e| format!("Lock error: {}", e))?;
-    *registry = replacement;
-
-    Ok(count)
-}
-
-/// Lookup join info for implicit join.
-/// Returns (from_col, to_col) if relation exists.
-pub fn lookup_relation(from_table: &str, to_table: &str) -> Option<(String, String)> {
-    lookup_relation_state(from_table, to_table).ok().flatten()
-}
-
-/// Lookup join info and return an explicit error when relation metadata is ambiguous.
-pub fn lookup_relation_state(
-    from_table: &str,
-    to_table: &str,
-) -> crate::error::QailBuildResult<Option<(String, String)>> {
-    let registry = RUNTIME_RELATIONS
-        .read()
-        .map_err(|e| crate::error::QailBuildError::RelationRegistryLock(e.to_string()))?;
-    let Some(options) = registry.get_all(from_table, to_table) else {
-        return Ok(None);
-    };
-
-    if options.len() > 1 {
-        return Err(crate::error::QailBuildError::AmbiguousRelation {
-            from_table: from_table.to_string(),
-            to_table: to_table.to_string(),
-            foreign_key_count: options.len(),
-        });
-    }
-
-    let (fc, tc) = options[0].clone();
-    Ok(Some((fc, tc)))
 }

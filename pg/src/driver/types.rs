@@ -284,49 +284,6 @@ impl PgError {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{ColumnInfo, PgError, TLS_UNSUPPORTED_BY_SERVER};
-    use crate::protocol::FieldDescription;
-
-    #[test]
-    fn tls_sentinel_matches_only_the_exact_message() {
-        assert!(PgError::tls_unsupported_by_server().is_tls_unsupported_by_server());
-        // Substring-containing messages must NOT match — a widening back to
-        // .contains() would silently downgrade cert failures to plaintext.
-        let prefixed = PgError::Connection(format!("connect failed: {TLS_UNSUPPORTED_BY_SERVER}"));
-        let suffixed = PgError::Connection(format!("{TLS_UNSUPPORTED_BY_SERVER}: retrying"));
-        let handshake = PgError::Connection("TLS handshake failed: bad cert".to_string());
-        assert!(!prefixed.is_tls_unsupported_by_server());
-        assert!(!suffixed.is_tls_unsupported_by_server());
-        assert!(!handshake.is_tls_unsupported_by_server());
-        assert!(
-            !PgError::Protocol(TLS_UNSUPPORTED_BY_SERVER.to_string())
-                .is_tls_unsupported_by_server()
-        );
-    }
-
-    fn field(name: &str, type_oid: u32) -> FieldDescription {
-        FieldDescription {
-            name: name.to_string(),
-            table_oid: 0,
-            column_attr: 0,
-            type_oid,
-            type_size: -1,
-            type_modifier: -1,
-            format: 0,
-        }
-    }
-
-    #[test]
-    fn column_info_preserves_first_duplicate_column_name() {
-        let info = ColumnInfo::from_fields(&[field("id", 23), field("id", 25)]);
-
-        assert_eq!(info.name_to_index.get("id").copied(), Some(0));
-        assert_eq!(info.oids, vec![23, 25]);
-    }
-}
-
 /// Result type for PostgreSQL operations.
 pub type PgResult<T> = Result<T, PgError>;
 
@@ -397,5 +354,48 @@ impl ResultFormat {
             ResultFormat::Text => crate::protocol::PgEncoder::FORMAT_TEXT,
             ResultFormat::Binary => crate::protocol::PgEncoder::FORMAT_BINARY,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ColumnInfo, PgError, TLS_UNSUPPORTED_BY_SERVER};
+    use crate::protocol::FieldDescription;
+
+    #[test]
+    fn tls_sentinel_matches_only_the_exact_message() {
+        assert!(PgError::tls_unsupported_by_server().is_tls_unsupported_by_server());
+        // Substring-containing messages must NOT match — a widening back to
+        // .contains() would silently downgrade cert failures to plaintext.
+        let prefixed = PgError::Connection(format!("connect failed: {TLS_UNSUPPORTED_BY_SERVER}"));
+        let suffixed = PgError::Connection(format!("{TLS_UNSUPPORTED_BY_SERVER}: retrying"));
+        let handshake = PgError::Connection("TLS handshake failed: bad cert".to_string());
+        assert!(!prefixed.is_tls_unsupported_by_server());
+        assert!(!suffixed.is_tls_unsupported_by_server());
+        assert!(!handshake.is_tls_unsupported_by_server());
+        assert!(
+            !PgError::Protocol(TLS_UNSUPPORTED_BY_SERVER.to_string())
+                .is_tls_unsupported_by_server()
+        );
+    }
+
+    fn field(name: &str, type_oid: u32) -> FieldDescription {
+        FieldDescription {
+            name: name.to_string(),
+            table_oid: 0,
+            column_attr: 0,
+            type_oid,
+            type_size: -1,
+            type_modifier: -1,
+            format: 0,
+        }
+    }
+
+    #[test]
+    fn column_info_preserves_first_duplicate_column_name() {
+        let info = ColumnInfo::from_fields(&[field("id", 23), field("id", 25)]);
+
+        assert_eq!(info.name_to_index.get("id").copied(), Some(0));
+        assert_eq!(info.oids, vec![23, 25]);
     }
 }

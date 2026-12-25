@@ -1370,8 +1370,9 @@ fn make_benchmark_result(stats: BatchStats, elapsed: Duration) -> BenchmarkResul
     let seconds = elapsed.as_secs_f64();
     BenchmarkResult {
         qps: stats.completed as f64 / seconds,
-        rows_per_sec: (stats.rows > 0).then(|| stats.rows as f64 / seconds),
-        mib_per_sec: (stats.bytes > 0).then(|| (stats.bytes as f64 / (1024.0 * 1024.0)) / seconds),
+        rows_per_sec: (stats.rows > 0).then_some(stats.rows as f64 / seconds),
+        mib_per_sec: (stats.bytes > 0)
+            .then_some((stats.bytes as f64 / (1024.0 * 1024.0)) / seconds),
         checksum: stats.checksum,
     }
 }

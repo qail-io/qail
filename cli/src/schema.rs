@@ -106,7 +106,7 @@ fn rls_coverage_stats(
         }
     }
 
-    (total_on_rls_tables > 0).then(|| RlsCoverageStats {
+    (total_on_rls_tables > 0).then_some(RlsCoverageStats {
         scoped,
         total_on_rls_tables,
         percent: (scoped as f64 / total_on_rls_tables as f64 * 100.0) as u32,
