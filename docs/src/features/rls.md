@@ -102,6 +102,11 @@ predicates then apply. Missing required context returns `RlsScopeMissing`
 instead of executing an unscoped query. Owner columns are never inferred from
 names such as `user_id` or `seller_id`.
 
+Filters the query already has on a scope column stay, and the scope is ANDed
+beside them. A filter for another tenant, or `is_null("tenant_id")` under a
+tenant context, therefore matches no row. To read rows a table's policy grants
+beyond the caller's own, such as shared rows, use `with_rls_policy()`.
+
 ## Context Constructors
 
 | Constructor | Scope | Use case |

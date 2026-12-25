@@ -133,11 +133,10 @@ fn column_ref_segments(raw: &str) -> Vec<String> {
 /// Whether two column references name the same column of the same relation.
 ///
 /// A qualifier names a DIFFERENT relation only when it is one of the query's
-/// join qualifiers (`joined`); every other reference — unqualified, or
+/// other relations (`joined`); every other reference — unqualified, or
 /// qualified with the primary alias or a stray name — resolves to the
 /// primary relation. So `a.tenant_id` and `b.tenant_id` never match when
-/// `a`/`b` are joins, while a user-supplied `orders.tenant_id` spoof still
-/// gets replaced by the injected primary predicate.
+/// `a`/`b` are joins, while `orders.tenant_id` and `tenant_id` do.
 fn same_scoped_column(a: &str, b: &str, primary: &str, joined: &[String]) -> bool {
     let primary = normalize_ident(primary);
     // Canonicalize every join qualifier to its last relation segment too: a
@@ -167,6 +166,36 @@ fn same_scoped_column(a: &str, b: &str, primary: &str, joined: &[String]) -> boo
         segs
     };
     resolve(a) == resolve(b)
+}
+
+/// Whether a condition on the scope column says exactly what `scope` says, so
+/// that dropping it changes nothing. Any other condition on that column is the
+/// caller's own and stays ANDed beside the scope: replacing it would point a
+/// DELETE for another tenant at the caller's rows.
+fn restates_scope(cond: &Condition, scope: &Condition) -> bool {
+    if cond.is_array_unnest {
+        return false;
+    }
+    match (cond.op, scope.op) {
+        (Operator::IsNull, Operator::IsNull) => true,
+        (Operator::Eq, Operator::Eq) => match (&cond.value, &scope.value) {
+            (Value::Uuid(id), Value::String(text)) => id.to_string() == *text,
+            (asked, injected) => asked == injected,
+        },
+        _ => false,
+    }
+}
+
+/// [`restates_scope`] for a MERGE branch, where both relations are in reach: an
+/// unqualified column or the injected one, never the other relation's.
+fn restates_merge_scope(cond: &Condition, scope: &Condition) -> bool {
+    let (Expr::Named(asked), Expr::Named(injected)) = (&cond.left, &scope.left) else {
+        return false;
+    };
+    let asked = column_ref_segments(asked);
+    let injected = column_ref_segments(injected);
+    let same_column = asked == injected || (asked.len() == 1 && asked.last() == injected.last());
+    same_column && restates_scope(cond, scope)
 }
 
 fn condition_references_tenant_column(cond: &Condition, tenant_col: &str) -> bool {
@@ -338,6 +367,15 @@ impl Qail {
     /// `RlsInsertSelectUnsupported`. SQL renderers reject subsequent mutations
     /// that invalidate applied scope; callers may explicitly reapply scoping.
     /// Conflict builders retain applied guards in either order.
+    ///
+    /// # Filters the caller put on the scope column
+    ///
+    /// They stay, ANDed with the injected scope; only one that says exactly the
+    /// same is not repeated. `eq("tenant_id", other)`, `is_null("tenant_id")` or
+    /// a second `with_rls` for another tenant therefore match no row. To read
+    /// rows the table's policy grants beyond the caller's own, use
+    /// [`Qail::with_rls_policy`]. The tenant conditions of a MERGE `ON` are
+    /// rebuilt instead: a narrower `ON` sends more rows to `NOT MATCHED`.
     pub fn with_rls(self, ctx: &RlsContext) -> QailBuildResult<Self> {
         let scoped = self.apply_rls_context(ctx)?;
         if scoped.action == Action::Add && scoped.source_query.is_some() {
@@ -527,13 +565,19 @@ impl Qail {
     fn scope_conflict_update(mut self, col: &str, value: Option<Value>) -> QailBuildResult<Self> {
         let condition_col = self.primary_tenant_condition_col(col);
         let primary = self.primary_relation_qualifier();
-        let joined = self.join_qualifiers();
+        let others = self.other_relation_qualifiers();
         let condition = Self::scope_condition(&condition_col, value);
+        let on_scope_column = |c: &Condition| {
+            matches!(&c.left, Expr::Named(existing)
+                if same_scoped_column(existing, &condition_col, &primary, &others))
+        };
+        // The guard of an earlier `with_rls`, which this one supersedes.
+        let mut superseded = Vec::new();
         if matches!(self.action, Action::Add | Action::Upsert | Action::Put) {
-            self.conflict_update_scope.retain(|c| {
-                !matches!(&c.left, Expr::Named(existing)
-                    if same_scoped_column(existing, &condition_col, &primary, &joined))
-            });
+            (superseded, self.conflict_update_scope) =
+                std::mem::take(&mut self.conflict_update_scope)
+                    .into_iter()
+                    .partition(on_scope_column);
             self.conflict_update_scope.push(condition.clone());
         }
         let table = self.table.clone();
@@ -553,8 +597,7 @@ impl Qail {
         // DO NOTHING keeps its predicates for a later DO UPDATE, so rescoping
         // must replace the retained guard here too.
         on_conflict.where_conditions.retain(|c| {
-            !matches!(&c.left, Expr::Named(existing)
-                if same_scoped_column(existing, &condition_col, &primary, &joined))
+            !(superseded.contains(c) || (on_scope_column(c) && restates_scope(c, &condition)))
         });
         on_conflict.where_conditions.push(condition);
         Ok(self)
@@ -1138,11 +1181,11 @@ impl Qail {
             _ => String::new(),
         };
         let primary = self.primary_relation_qualifier();
-        let joined = self.join_qualifiers();
+        let others = self.other_relation_qualifiers();
 
-        // Try to append to existing filter cage. Replace only a predicate on
-        // the SAME relation's scope column — a `b.tenant_id` predicate from a
-        // CROSS-joined relation must survive an `a.tenant_id` injection.
+        // Try to append to existing filter cage. Drop only a predicate that
+        // restates this one on the SAME relation: a `b.tenant_id` predicate
+        // from a CROSS-joined relation must survive an `a.tenant_id` injection.
         let existing = self
             .cages
             .iter_mut()
@@ -1151,7 +1194,8 @@ impl Qail {
         if let Some(cage) = existing {
             cage.conditions.retain(|cond| {
                 !matches!(&cond.left, Expr::Named(existing)
-                    if same_scoped_column(existing, &col, &primary, &joined))
+                    if same_scoped_column(existing, &col, &primary, &others)
+                        && restates_scope(cond, &condition))
             });
             cage.conditions.push(condition);
         } else {
@@ -1171,12 +1215,16 @@ impl Qail {
         alias.unwrap_or(base).to_string()
     }
 
-    /// Normalized qualifier (alias or base name) of every JOINed relation.
-    fn join_qualifiers(&self) -> Vec<String> {
+    /// Normalized qualifier (alias or base name) of every relation beside the
+    /// primary one: JOINs, `UPDATE … FROM` and `DELETE … USING` tables.
+    fn other_relation_qualifiers(&self) -> Vec<String> {
         self.joins
             .iter()
-            .map(|join| {
-                let (base, alias) = split_table_reference(&join.table);
+            .map(|join| &join.table)
+            .chain(&self.from_tables)
+            .chain(&self.using_tables)
+            .map(|table| {
+                let (base, alias) = split_table_reference(table);
                 normalize_ident(alias.unwrap_or(base))
             })
             .collect()
@@ -1441,7 +1489,7 @@ impl Qail {
             value: Value::String(ctx.tenant_id.clone()),
             is_array_unnest: false,
         });
-        self.scope_merge_clause_conditions(tenant_col, condition, source_condition);
+        self.scope_merge_clause_conditions(condition, source_condition);
         self.scope_merge_insert_value(
             tenant_col,
             Expr::Literal(Value::String(ctx.tenant_id.clone())),
@@ -1468,7 +1516,7 @@ impl Qail {
             value: Value::Null,
             is_array_unnest: false,
         });
-        self.scope_merge_clause_conditions(tenant_col, condition, source_condition);
+        self.scope_merge_clause_conditions(condition, source_condition);
         self.scope_merge_insert_value(tenant_col, Expr::Literal(Value::Null))?;
         Ok(self)
     }
@@ -1621,7 +1669,6 @@ impl Qail {
 
     fn scope_merge_clause_conditions(
         &mut self,
-        tenant_col: &str,
         target_condition: Condition,
         source_condition: Option<Condition>,
     ) {
@@ -1630,20 +1677,19 @@ impl Qail {
         };
 
         for clause in &mut merge.clauses {
+            let scope = match clause.match_kind {
+                MergeMatchKind::Matched | MergeMatchKind::NotMatchedBySource => {
+                    Some(&target_condition)
+                }
+                MergeMatchKind::NotMatchedByTarget => source_condition.as_ref(),
+            };
+            let Some(scope) = scope else {
+                continue;
+            };
             clause
                 .condition
-                .retain(|cond| !condition_references_tenant_column(cond, tenant_col));
-
-            match clause.match_kind {
-                MergeMatchKind::Matched | MergeMatchKind::NotMatchedBySource => {
-                    clause.condition.push(target_condition.clone());
-                }
-                MergeMatchKind::NotMatchedByTarget => {
-                    if let Some(condition) = &source_condition {
-                        clause.condition.push(condition.clone());
-                    }
-                }
-            }
+                .retain(|cond| !restates_merge_scope(cond, scope));
+            clause.condition.push(scope.clone());
         }
     }
 
@@ -2061,16 +2107,214 @@ mod tests {
         assert_eq!(sql.matches("tenant_id IS NULL").count(), 3, "{sql}");
     }
 
+    /// Conditions of the AND filter cage on a column whose name ends in `column`.
+    fn filters_on(query: &Qail, column: &str) -> Vec<Condition> {
+        query
+            .cages
+            .iter()
+            .filter(|c| matches!(c.kind, CageKind::Filter) && c.logical_op == LogicalOp::And)
+            .flat_map(|c| c.conditions.iter())
+            .filter(|c| matches!(&c.left, Expr::Named(n) if n.ends_with(column)))
+            .cloned()
+            .collect()
+    }
+
     #[test]
-    fn user_supplied_unqualified_scope_filter_is_replaced_not_duplicated() {
-        seal_tenant_table("_rls_dedup_orders", "tenant_id");
-        let sql = Qail::get("_rls_dedup_orders")
-            .eq("tenant_id", "spoofed")
-            .with_rls(&RlsContext::tenant("t1"))
+    fn a_filter_for_another_tenant_is_kept_so_it_matches_no_row() {
+        let table = "_rls_kept_other_tenant";
+        seal_tenant_table(table, "tenant_id");
+        let me = RlsContext::tenant("me");
+        for query in [
+            Qail::get(table).eq("tenant_id", "other"),
+            Qail::del(table).eq("tenant_id", "other"),
+            Qail::set(table)
+                .set_value("status", "x")
+                .eq("tenant_id", "other"),
+        ] {
+            let sql = query.with_rls(&me).expect("scoped").to_sql();
+            assert!(sql.contains("tenant_id = 'other'"), "{sql}");
+            assert!(sql.contains(&format!("{table}.tenant_id = 'me'")), "{sql}");
+        }
+    }
+
+    #[test]
+    fn every_operator_on_the_scope_column_survives_scoping() {
+        let table = "_rls_kept_operators";
+        seal_tenant_table(table, "tenant_id");
+        for (query, kept) in [
+            (Qail::get(table).is_null("tenant_id"), Operator::IsNull),
+            (
+                Qail::get(table).is_not_null("tenant_id"),
+                Operator::IsNotNull,
+            ),
+            (
+                Qail::get(table).in_vals("tenant_id", ["a", "b"]),
+                Operator::In,
+            ),
+            (Qail::get(table).ne("tenant_id", "me"), Operator::Ne),
+        ] {
+            let asked = filters_on(&query, "tenant_id");
+            assert_eq!(asked.len(), 1);
+            assert_eq!(asked[0].op, kept);
+            let scoped = query.with_rls(&RlsContext::tenant("me")).expect("scoped");
+            let filters = filters_on(&scoped, "tenant_id");
+            assert_eq!(filters.len(), 2, "{}", scoped.to_sql());
+            assert!(filters.contains(&asked[0]), "{}", scoped.to_sql());
+            assert_eq!(filters[1].value, Value::String("me".to_string()));
+        }
+    }
+
+    #[test]
+    fn a_tenant_filter_survives_a_global_scope() {
+        let table = "_rls_kept_under_global";
+        seal_tenant_table(table, "tenant_id");
+        let sql = Qail::get(table)
+            .eq("tenant_id", "a")
+            .with_rls(&RlsContext::global())
             .expect("scoped")
             .to_sql();
-        assert!(!sql.contains("spoofed"), "{sql}");
-        assert_eq!(sql.matches("tenant_id = 't1'").count(), 1, "{sql}");
+        assert!(sql.contains("tenant_id = 'a'"), "{sql}");
+        assert!(sql.contains(&format!("{table}.tenant_id IS NULL")), "{sql}");
+    }
+
+    #[test]
+    fn a_filter_that_restates_the_scope_is_not_repeated() {
+        let table = "_rls_restated_scope";
+        seal_tenant_table(table, "tenant_id");
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        let tenant = RlsContext::tenant(id);
+        let uuid = Value::Uuid(id.parse().expect("uuid"));
+        for query in [
+            Qail::get(table).eq("tenant_id", id),
+            Qail::get(table).eq(format!("{table}.tenant_id"), id),
+            Qail::get(table).eq("tenant_id", uuid),
+        ] {
+            let scoped = query.with_rls(&tenant).expect("scoped");
+            assert_eq!(
+                filters_on(&scoped, "tenant_id").len(),
+                1,
+                "{}",
+                scoped.to_sql()
+            );
+        }
+        let shared = Qail::get(table)
+            .is_null("tenant_id")
+            .with_rls(&RlsContext::global())
+            .expect("scoped");
+        assert_eq!(
+            filters_on(&shared, "tenant_id").len(),
+            1,
+            "{}",
+            shared.to_sql()
+        );
+    }
+
+    #[test]
+    fn scoping_again_for_another_tenant_matches_no_row() {
+        let table = "_rls_scoped_twice";
+        seal_tenant_table(table, "tenant_id");
+        let sql = Qail::get(table)
+            .with_rls(&RlsContext::tenant("a"))
+            .and_then(|q| q.with_rls(&RlsContext::tenant("b")))
+            .expect("scoped")
+            .to_sql();
+        assert!(sql.contains("tenant_id = 'a'"), "{sql}");
+        assert!(sql.contains("tenant_id = 'b'"), "{sql}");
+    }
+
+    #[test]
+    fn a_filter_for_another_owner_is_kept() {
+        let table = "_rls_kept_other_owner";
+        seal_owner_table(table, "user_id");
+        let sql = Qail::del(table)
+            .eq("user_id", "someone-else")
+            .with_rls(&RlsContext::user("me"))
+            .expect("scoped")
+            .to_sql();
+        assert!(sql.contains("user_id = 'someone-else'"), "{sql}");
+        assert!(sql.contains(&format!("{table}.user_id = 'me'")), "{sql}");
+    }
+
+    #[test]
+    fn a_hand_written_scope_on_an_extra_table_is_kept() {
+        let table = "_rls_extra_table_target";
+        seal_tenant_table(table, "tenant_id");
+        let me = RlsContext::tenant("me");
+        for query in [
+            Qail::set(table)
+                .set_value("status", "x")
+                .update_from(["vessels v"])
+                .eq("v.tenant_id", "me"),
+            Qail::del(table)
+                .delete_using(["vessels v"])
+                .eq("v.tenant_id", "me"),
+        ] {
+            let sql = query.with_rls(&me).expect("scoped").to_sql();
+            assert!(sql.contains("v.tenant_id = 'me'"), "{sql}");
+            assert!(sql.contains(&format!("{table}.tenant_id = 'me'")), "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_caller_condition_on_the_conflict_guard_survives_scoping_and_rescoping() {
+        let table = "_rls_conflict_caller_guard";
+        seal_tenant_table(table, "tenant_id");
+        let mut query = Qail::add(table).set_value("id", 1).on_conflict_update(
+            &["id"],
+            &[("status", Expr::Named("EXCLUDED.status".into()))],
+        );
+        let asked = Condition {
+            left: Expr::Named(format!("{table}.tenant_id")),
+            op: Operator::Ne,
+            value: Value::String("frozen".to_string()),
+            is_array_unnest: false,
+        };
+        query
+            .on_conflict
+            .as_mut()
+            .expect("conflict")
+            .where_conditions
+            .push(asked.clone());
+
+        let first = query.with_rls(&RlsContext::tenant("a")).expect("scoped");
+        let guards = first.on_conflict.as_ref().unwrap().where_conditions.clone();
+        assert_eq!(guards.len(), 2, "{}", first.to_sql());
+        assert!(guards.contains(&asked), "{}", first.to_sql());
+
+        let second = first.with_rls(&RlsContext::tenant("b")).expect("rescoped");
+        let guards = second
+            .on_conflict
+            .as_ref()
+            .unwrap()
+            .where_conditions
+            .clone();
+        assert!(guards.contains(&asked), "{}", second.to_sql());
+        assert_eq!(guards.len(), 2, "{}", second.to_sql());
+        assert!(!second.to_sql().contains("tenant_id = 'a'"));
+    }
+
+    #[test]
+    fn a_caller_condition_on_a_merge_branch_survives_scoping() {
+        seal_tenant_table("_rls_merge_kept_target", "tenant_id");
+        seal_tenant_table("_rls_merge_kept_source", "tenant_id");
+        let me = RlsContext::tenant("me");
+        let mut query = Qail::merge_into("_rls_merge_kept_target")
+            .target_alias("t")
+            .using_table_as("_rls_merge_kept_source", "s")
+            .merge_on_column("t.id", Operator::Eq, "s.id")
+            .when_matched_delete();
+        let asked = make_named_condition("t.tenant_id", Value::String("other".to_string()));
+        query.merge.as_mut().expect("merge").clauses[0]
+            .condition
+            .push(asked.clone());
+
+        let scoped = query
+            .with_rls(&me)
+            .and_then(|q| q.with_rls(&me))
+            .expect("scoped");
+        let conditions = &scoped.merge.as_ref().unwrap().clauses[0].condition;
+        assert!(conditions.contains(&asked), "{}", scoped.to_sql());
+        assert_eq!(conditions.len(), 2, "{}", scoped.to_sql());
     }
 
     #[test]
@@ -3329,18 +3573,19 @@ mod tests {
     }
 
     #[test]
-    fn test_with_rls_replaces_qualified_tenant_filter() {
-        seal_tenant_table("_rls_qualified_tenant_filter_orders", "tenant_id");
+    fn test_with_rls_keeps_a_qualified_filter_for_another_tenant() {
+        let table = "_rls_qualified_tenant_filter_orders";
+        seal_tenant_table(table, "tenant_id");
 
         let ctx = RlsContext::tenant("tenant-final");
-        let query = Qail::get("_rls_qualified_tenant_filter_orders")
-            .filter("orders.tenant_id", Operator::Eq, "tenant-wrong")
+        let query = Qail::get(table)
+            .filter(format!("{table}.tenant_id"), Operator::Eq, "tenant-wrong")
             .with_rls(&ctx)
             .expect("rls should apply");
 
         let sql = query.to_sql();
-        assert!(sql.contains("'tenant-final'"));
-        assert!(!sql.contains("'tenant-wrong'"));
+        assert!(sql.contains("'tenant-final'"), "{sql}");
+        assert!(sql.contains("'tenant-wrong'"), "{sql}");
     }
     // ── 42702 regression: injected predicates must be table-qualified ──
 
