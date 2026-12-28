@@ -10,8 +10,8 @@ systems.
 
 ```toml
 [dependencies]
-qail-workflow = "3.1.0"
-qail-core = "3.1.0"
+qail-workflow = "3.2.0"
+qail-core = "3.2.0"
 ```
 
 ## Features

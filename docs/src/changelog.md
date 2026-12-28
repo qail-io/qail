@@ -4,7 +4,18 @@ For the full project changelog, see the repository file:
 
 - [`CHANGELOG.md`](https://github.com/qail-io/qail/blob/main/CHANGELOG.md)
 
-## Current Highlights (v3.1.0)
+## Current Highlights (v3.2.0)
+
+- **`with_rls()` keeps the filters a query puts on the scope column**: the scope is ANDed beside them, where it used to replace them. A filter for another tenant, or a second `with_rls()` for another tenant, matches no row. To read rows a policy grants beyond the caller's own, use `with_rls_policy()`.
+- **The build check replays the migrations `qail migrate apply` would run**, drops and renames included, and a migration that cannot be merged stops the build where it used to print a warning. A query on a dropped table or column now fails the build.
+- **`qail migrate apply` stops before a plain index build on a large table** (100,000 rows or 512 MiB), because the build blocks writes until it ends. `--allow-lock-risk`, or `migrations.policy.lock_risk = "allow"`, lets it run.
+- **A policy's `with_check` on the same line as `using` is read**: `using $$ a $$ with_check $$ b $$` lost its second clause without a word. Other text after a closing `$$`, an unclosed `$$` and a repeated clause are errors.
+- **A `unique index` line keeps its own `unique`**, which went to the index line above it.
+- **`qail pull` keeps a CHECK that says `x IS NOT NULL`**: pull `schema.qail` again to get these constraints; until then `qail diff --live` stops and names them.
+- **Receipts written by qail 3.1.0 and earlier still match**: apply names a migration that release read differently. Its database still holds what was applied then; repair it in another migration where the two differ.
+- **Release line**: Rust workspace crates and install snippets are bumped to `3.2.0`.
+
+## v3.1.0 Highlights
 
 - **`Qail::output_index` gives a row position by output name**: `q.output_index("tenant_id")` reads the position from the finished query (the select list of a `get`, else RETURNING), so a column appended to a shared list no longer shifts a hand-counted index. It returns `OutputIndexError` for a missing or repeated name, a `*` in the list, or a command without outputs.
 - **The gateway reads `policies.yaml` and event triggers with serde-saphyr**: a duplicate map key or an alias expansion bomb is rejected; quoted `"3"` / `"true"` are accepted for numeric and bool fields.

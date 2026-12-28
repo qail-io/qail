@@ -3,7 +3,7 @@
  * Protocol + rate-limit conformance suite for the QAIL MCP Worker.
  *
  *   node scripts/conformance.mjs [--url https://dev.qail.io/mcp] [--skip-ratelimit]
- *                                [--ratelimit-probe] [--fresh] [--expect-version 3.1.0]
+ *                                [--ratelimit-probe] [--fresh] [--expect-version 3.2.0]
  *
  * Node builtins only (global `fetch`, `Promise.all`). No dependencies.
  *

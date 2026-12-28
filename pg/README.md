@@ -94,8 +94,8 @@ This shows the exact protocol-byte path used by the driver.
 
 ```toml
 [dependencies]
-qail-pg = "3.1.0"
-qail-core = "3.1.0"
+qail-pg = "3.2.0"
+qail-core = "3.2.0"
 ```
 
 The primary runtime path is AST-native. Use `Qail::get/add/set/del`,
