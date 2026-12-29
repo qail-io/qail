@@ -1207,6 +1207,33 @@ fn test_upsert_single_reserved_pk_column_quotes_fallback_update() {
 }
 
 #[test]
+fn put_preview_reads_the_payload_cage_not_the_first_cage() {
+    let cmd = Qail::put("users")
+        .columns(["id"])
+        .filter("id", Operator::Eq, 99)
+        .set_value("id", 1)
+        .set_value("name", "a");
+    assert_eq!(
+        cmd.to_sql(),
+        "INSERT INTO users (id, name) VALUES (1, 'a') ON CONFLICT (id) DO UPDATE SET \
+         name = EXCLUDED.name RETURNING *"
+    );
+}
+
+#[test]
+fn json_table_path_is_read_from_the_filter_cage_not_the_first_cage() {
+    let mut cmd = Qail::get("items")
+        .limit(5)
+        .filter("$.rows[*]", Operator::Eq, true);
+    cmd.action = Action::JsonTable;
+    cmd.columns = vec![Expr::Named("name=$.product".to_string())];
+    assert_eq!(
+        cmd.to_sql(),
+        "SELECT jt.* FROM JSON_TABLE(items, '$.rows[*]' COLUMNS (name TEXT PATH '$.product')) AS jt"
+    );
+}
+
+#[test]
 fn test_merge_postgres_builder() {
     let cmd = Qail::merge_into("users")
         .target_alias("u")

@@ -33,7 +33,8 @@ pub fn build_json_table(cmd: &Qail, dialect: Dialect) -> String {
         ("_", cmd.table.clone())
     };
 
-    let path = if let Some(cage) = cmd.cages.first() {
+    let filter_cage = cmd.cages.iter().find(|cage| cage.kind == CageKind::Filter);
+    let path = if let Some(cage) = filter_cage {
         if let CageKind::Filter = cage.kind {
             if let Some(cond) = cage.conditions.first() {
                 // The "column" is actually the path without leading $

@@ -1,5 +1,6 @@
 //! Upsert (INSERT ... ON CONFLICT) SQL generation.
 
+use crate::ast::write_payload::payload_cage;
 use crate::ast::*;
 use crate::transpiler::conditions::ConditionToSql;
 use crate::transpiler::dialect::Dialect;
@@ -24,7 +25,7 @@ pub fn build_upsert(cmd: &Qail, dialect: Dialect) -> String {
     }
 
     // 2. Extract Data from Cage
-    let (data_cols, data_vals): (Vec<String>, Vec<String>) = if let Some(cage) = cmd.cages.first() {
+    let (data_cols, data_vals): (Vec<String>, Vec<String>) = if let Some(cage) = payload_cage(cmd) {
         cage.conditions
             .iter()
             .map(|c| {

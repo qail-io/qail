@@ -1088,6 +1088,7 @@ mod tests {
         use crate::rls::RlsContext;
         use crate::transpiler::ToSql;
 
+        seal_scope_registries();
         let ctx = RlsContext::tenant("tenant-123");
         // The real test is that this COMPILES — Orders requires RLS proof
         let query = Qail::typed(Orders)
@@ -1108,6 +1109,7 @@ mod tests {
         use crate::rls::RlsContext;
         use crate::transpiler::ToSql;
 
+        seal_scope_registries();
         let ctx = RlsContext::tenant("tenant-456");
         // The real test: chaining after .with_rls() still works
         let query = Qail::typed(Orders)
@@ -1135,6 +1137,7 @@ mod tests {
         let status: TypedColumn<String> = TypedColumn::new("orders", "status");
         let total: TypedColumn<i64> = TypedColumn::new("orders", "total");
 
+        seal_scope_registries();
         let ctx = RlsContext::tenant("tenant-typed");
         let query = Qail::typed(Orders)
             .with_rls(&ctx)
@@ -1166,9 +1169,15 @@ mod tests {
     }
     impl RequiresRls for ScopedOrders {}
 
-    fn scoped_tenant() -> crate::rls::RlsContext {
+    /// `with_rls` refuses every table until the registries are sealed. A
+    /// test that calls it seals them itself, so it passes when run alone.
+    fn seal_scope_registries() {
         crate::rls::init_scope_registries_from_tables(&[(SCOPED, "tenant_id")], &[])
             .expect("boundary registration");
+    }
+
+    fn scoped_tenant() -> crate::rls::RlsContext {
+        seal_scope_registries();
         crate::rls::RlsContext::tenant("tenant-typed")
     }
 
