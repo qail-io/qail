@@ -209,6 +209,22 @@ deltas/
 
 Use `--phase all` only when a release is safe to run through all phases in order. For rollback, use `qail migrate rollback --to <version>` or apply explicit down files with `qail migrate apply --direction down`.
 
+#### Large tables and locks
+
+Before it runs a migration, `qail migrate apply` looks up the size of every table the migration locks, and stops if a large one would be blocked:
+
+- A plain index build blocks writes until it ends. It stops on a table of 100,000 rows or 512 MiB.
+- A change that takes an `ACCESS EXCLUSIVE` lock, such as dropping a column or adding a constraint, stops on tables of that size too.
+
+Smaller tables, and tables created in the same migration, pass. A migration that is stopped changes nothing; the ones applied before it in the same run stay applied.
+
+```bash
+# Run it anyway, for example at a quiet hour
+qail migrate apply --allow-lock-risk
+```
+
+`qail migrate up` makes the same check. To change it for a project, set `lock_risk` to `deny`, `require-flag` (the default) or `allow` under `[migrations.policy]` in `qail.toml`.
+
 ### `qail migrate plan`
 
 Preview migration SQL without executing (dry-run):
