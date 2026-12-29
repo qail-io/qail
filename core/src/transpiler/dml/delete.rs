@@ -1,7 +1,7 @@
 //! DELETE SQL generation.
 
 use crate::ast::*;
-use crate::transpiler::conditions::{ConditionToSql, output_expr_sql, returning_clause_sql};
+use crate::transpiler::conditions::{filter_groups_sql, output_expr_sql, returning_clause_sql};
 use crate::transpiler::dialect::Dialect;
 use crate::transpiler::identifier::render_table_reference;
 
@@ -28,30 +28,7 @@ pub fn build_delete(cmd: &Qail, dialect: Dialect) -> String {
         );
     }
 
-    // Process WHERE clauses
-    let mut where_groups: Vec<String> = Vec::new();
-
-    for cage in &cmd.cages {
-        if let CageKind::Filter = cage.kind
-            && !cage.conditions.is_empty()
-        {
-            let joiner = match cage.logical_op {
-                LogicalOp::And => " AND ",
-                LogicalOp::Or => " OR ",
-            };
-            let conditions: Vec<String> = cage
-                .conditions
-                .iter()
-                .map(|c| c.to_sql(generator.as_ref(), Some(cmd)))
-                .collect();
-            let group = conditions.join(joiner);
-            if cage.logical_op == LogicalOp::Or && cage.conditions.len() > 1 {
-                where_groups.push(format!("({})", group));
-            } else {
-                where_groups.push(group);
-            }
-        }
-    }
+    let where_groups = filter_groups_sql(cmd, generator.as_ref());
 
     if !where_groups.is_empty() {
         sql.push_str(" WHERE ");

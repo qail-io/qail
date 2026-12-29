@@ -2,7 +2,9 @@
 
 use crate::ast::write_payload::{check_update_shape, update_assignments, update_write_target};
 use crate::ast::*;
-use crate::transpiler::conditions::{ConditionToSql, output_expr_sql, returning_clause_sql};
+use crate::transpiler::conditions::{
+    ConditionToSql, filter_groups_sql, output_expr_sql, returning_clause_sql,
+};
 use crate::transpiler::dialect::Dialect;
 use crate::transpiler::identifier::render_table_reference;
 
@@ -29,30 +31,7 @@ pub fn build_update(cmd: &Qail, dialect: Dialect) -> String {
             format!("{} = {}", col_sql, cond.to_value_sql(generator.as_ref()))
         })
         .collect();
-    let mut where_groups: Vec<String> = Vec::new();
-
-    for cage in &cmd.cages {
-        match cage.kind {
-            CageKind::Filter if !cage.conditions.is_empty() => {
-                let joiner = match cage.logical_op {
-                    LogicalOp::And => " AND ",
-                    LogicalOp::Or => " OR ",
-                };
-                let conditions: Vec<String> = cage
-                    .conditions
-                    .iter()
-                    .map(|c| c.to_sql(generator.as_ref(), Some(cmd)))
-                    .collect();
-                let group = conditions.join(joiner);
-                if cage.logical_op == LogicalOp::Or && cage.conditions.len() > 1 {
-                    where_groups.push(format!("({})", group));
-                } else {
-                    where_groups.push(group);
-                }
-            }
-            _ => {}
-        }
-    }
+    let where_groups = filter_groups_sql(cmd, generator.as_ref());
 
     // SET clause
     if !set_clauses.is_empty() {

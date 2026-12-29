@@ -72,15 +72,39 @@ fn typed_filter_after_delete_limit_is_kept() {
     );
 }
 
-/// A plain INSERT has no WHERE: the typed filter is no longer a column value.
+/// The typed filter is no longer a column value, and a plain INSERT has no
+/// WHERE for a filter.
 #[test]
-fn typed_filter_on_an_insert_is_not_a_column_value() {
+fn typed_filter_on_a_plain_insert_is_refused() {
     let cmd = Qail::add("users")
         .set_value("name", "a")
         .typed_eq(id(), 7i64);
     assert_eq!(
+        AstEncoder::encode_cmd_sql(&cmd),
+        Err(EncodeError::InvalidAst(
+            qail_core::ast::write_payload::INSERT_FILTER_WITHOUT_CONFLICT_UPDATE.to_string()
+        ))
+    );
+}
+
+#[test]
+fn typed_filter_on_an_upsert_is_the_conflict_update_where() {
+    let cmd = Qail::add("users")
+        .set_value("id", 1i64)
+        .set_value("name", "a")
+        .on_conflict_update(
+            &["id"],
+            &[("name", qail_core::ast::Expr::Named("EXCLUDED.name".into()))],
+        )
+        .typed_eq(id(), 7i64);
+    assert_eq!(
         encode(&cmd),
-        ("INSERT INTO users (name) VALUES ($1)".to_string(), 1)
+        (
+            "INSERT INTO users (id, name) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET \
+             name = EXCLUDED.name WHERE id = $3"
+                .to_string(),
+            3
+        )
     );
 }
 
@@ -106,9 +130,9 @@ fn typed_filter_encodes_as_the_plain_filter_does() {
     ];
 
     for (prefix, build) in before {
-        let typed = AstEncoder::encode_cmd_sql(&build().typed_gte(id(), 7i64)).expect("typed");
-        let plain =
-            AstEncoder::encode_cmd_sql(&build().filter("id", Operator::Gte, 7i64)).expect("plain");
+        // Compared as results: the INSERT is refused for both.
+        let typed = AstEncoder::encode_cmd_sql(&build().typed_gte(id(), 7i64));
+        let plain = AstEncoder::encode_cmd_sql(&build().filter("id", Operator::Gte, 7i64));
         assert_eq!(typed, plain, "typed_gte after {prefix}");
     }
 }

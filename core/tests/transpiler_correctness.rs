@@ -270,12 +270,106 @@ fn insert_named_payload_lists_its_columns() {
 fn insert_values_come_from_the_payload_cage() {
     let cmd = Qail::add("orders")
         .columns(["status"])
-        .filter("id", Operator::Eq, 99)
+        .limit(99)
         .set_value("status", "paid")
         .returning(["id"]);
     assert_eq!(
         cmd.to_sql(),
         "INSERT INTO orders (status) VALUES ('paid') RETURNING id"
+    );
+}
+
+fn upsert_orders() -> Qail {
+    Qail::add("orders")
+        .set_value("id", 1)
+        .set_value("status", "paid")
+        .on_conflict_update(
+            &["id"],
+            &[("status", Expr::Named("EXCLUDED.status".to_string()))],
+        )
+}
+
+/// The driver writes a command filter as the WHERE of DO UPDATE; the preview
+/// left it out.
+#[test]
+fn upsert_filter_is_the_conflict_update_where() {
+    let cmd = upsert_orders().filter("status", Operator::Eq, "draft");
+    assert_eq!(
+        cmd.to_sql(),
+        "INSERT INTO orders (id, status) VALUES (1, 'paid') ON CONFLICT (id) DO UPDATE SET \
+         status = EXCLUDED.status WHERE status = 'draft'"
+    );
+}
+
+#[test]
+fn upsert_filter_is_anded_with_the_conflict_guard() {
+    let mut cmd = upsert_orders()
+        .or_filter("status", Operator::Eq, "draft")
+        .or_filter("status", Operator::Eq, "held")
+        .filter("locked", Operator::Eq, false);
+    cmd.on_conflict
+        .as_mut()
+        .expect("conflict clause")
+        .where_conditions = vec![Condition {
+        left: Expr::Named("orders.tenant_id".to_string()),
+        op: Operator::Eq,
+        value: Value::String("t1".to_string()),
+        is_array_unnest: false,
+    }];
+    assert_eq!(
+        cmd.to_sql(),
+        "INSERT INTO orders (id, status) VALUES (1, 'paid') ON CONFLICT (id) DO UPDATE SET \
+         status = EXCLUDED.status WHERE (status = 'draft' OR status = 'held') AND \
+         locked = false AND orders.tenant_id = 't1'"
+    );
+}
+
+/// An INSERT has nowhere to apply a filter unless it updates on conflict.
+#[test]
+fn insert_filter_without_conflict_update_is_an_error() {
+    let refused = "/* ERROR: INSERT has a filter and no ON CONFLICT DO UPDATE to apply it to; \
+                   set column values with set_value */";
+    let plain = Qail::add("orders")
+        .set_value("status", "paid")
+        .filter("id", Operator::Eq, 99);
+    assert_eq!(plain.to_sql(), refused);
+
+    let or_group =
+        Qail::add("orders")
+            .set_value("status", "paid")
+            .or_filter("id", Operator::Eq, 99);
+    assert_eq!(or_group.to_sql(), refused);
+
+    let do_nothing = Qail::add("orders")
+        .set_value("status", "paid")
+        .on_conflict_nothing(&["id"])
+        .filter("id", Operator::Eq, 99);
+    assert_eq!(do_nothing.to_sql(), refused);
+
+    let default_values = Qail::add("orders")
+        .default_values()
+        .filter("id", Operator::Eq, 99);
+    assert_eq!(default_values.to_sql(), refused);
+
+    let mut from_select = Qail::add("orders")
+        .columns(["id"])
+        .filter("id", Operator::Eq, 99);
+    from_select.source_query = Some(Box::new(Qail::get("drafts").columns(["id"])));
+    assert_eq!(from_select.to_sql(), refused);
+}
+
+/// A filter on the source query of INSERT ... SELECT is the SELECT's own.
+#[test]
+fn insert_select_keeps_the_filter_of_its_source_query() {
+    let mut cmd = Qail::add("orders").columns(["id"]);
+    cmd.source_query = Some(Box::new(Qail::get("drafts").columns(["id"]).filter(
+        "id",
+        Operator::Eq,
+        99,
+    )));
+    assert_eq!(
+        cmd.to_sql(),
+        "INSERT INTO orders (id) SELECT id FROM drafts WHERE id = 99"
     );
 }
 

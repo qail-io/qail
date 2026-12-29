@@ -493,6 +493,32 @@ fn reject_dangerous_action_blocks_public_ddl() {
     assert!(reject_dangerous_action(&cmd).is_err());
 }
 
+/// A filter on an INSERT that never updates is the caller's mistake: a 400
+/// with the reason, before a connection is taken.
+#[test]
+fn insert_filter_without_conflict_update_is_a_bad_request() {
+    let message = qail_core::ast::write_payload::INSERT_FILTER_WITHOUT_CONFLICT_UPDATE;
+
+    let plain = qail_core::parser::parse("add users values 1 where id = 7").expect("parse");
+    let nested = qail_core::ast::Qail::get("ins").with(
+        "ins",
+        qail_core::ast::Qail::add("users")
+            .set_value("name", "a")
+            .or_filter("id", qail_core::ast::Operator::Eq, 7),
+    );
+    for cmd in [plain, nested] {
+        let error = reject_dangerous_action(&cmd).expect_err("filter on a plain INSERT");
+        assert_eq!(error.status_code(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(error.message, message);
+    }
+
+    let upsert = qail_core::parser::parse(
+        "add users values 1 where id = 7 conflict (id) update name = excluded.name",
+    )
+    .expect("parse");
+    reject_dangerous_action(&upsert).expect("a filter is the WHERE of DO UPDATE");
+}
+
 #[test]
 fn reject_dangerous_action_blocks_nested_cte_ddl() {
     let cmd = qail_core::ast::Qail::get("safe").with("safe", qail_core::ast::Qail::make("evil"));

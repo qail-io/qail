@@ -400,6 +400,108 @@ fn test_create_policy_filter_is_injected_into_insert_payload() {
     );
 }
 
+/// The create policy is enforced through the payload. A plain INSERT has no
+/// WHERE, and the encoder refuses a filter it cannot apply.
+#[test]
+fn create_policy_leaves_no_filter_on_a_plain_insert() {
+    let mut engine = PolicyEngine::new();
+    engine.add_policy(PolicyDef {
+        name: "operator_create".to_string(),
+        table: "orders".to_string(),
+        filter: Some("operator_id = $user_id".to_string()),
+        role: None,
+        operations: vec![OperationType::Create],
+        allowed_columns: vec![],
+        denied_columns: vec![],
+    });
+
+    let auth = AuthContext {
+        user_id: "operator-1".to_string(),
+        role: "operator".to_string(),
+        tenant_id: Some("tenant-1".to_string()),
+        claims: std::collections::HashMap::new(),
+    };
+
+    let mut cmd = Qail::add("orders")
+        .set_value("id", "order-1")
+        .set_value("operator_id", "attacker");
+    engine.apply_policies(&auth, &mut cmd).unwrap();
+
+    assert!(
+        !cmd.cages
+            .iter()
+            .any(|cage| matches!(cage.kind, CageKind::Filter) && !cage.conditions.is_empty())
+    );
+    let (sql, params) = qail_pg::protocol::AstEncoder::encode_cmd_sql(&cmd).expect("encode");
+    assert_eq!(sql, "INSERT INTO orders (id, operator_id) VALUES ($1, $2)");
+    assert_eq!(params[1], Some(b"operator-1".to_vec()));
+}
+
+fn operator_policy_engine(operation: OperationType) -> (PolicyEngine, AuthContext) {
+    let mut engine = PolicyEngine::new();
+    engine.add_policy(PolicyDef {
+        name: "operator_rows".to_string(),
+        table: "orders".to_string(),
+        filter: Some("operator_id = $user_id".to_string()),
+        role: None,
+        operations: vec![operation],
+        allowed_columns: vec![],
+        denied_columns: vec![],
+    });
+    let auth = AuthContext {
+        user_id: "operator-1".to_string(),
+        role: "operator".to_string(),
+        tenant_id: Some("tenant-1".to_string()),
+        claims: std::collections::HashMap::new(),
+    };
+    (engine, auth)
+}
+
+/// Only a plain INSERT goes without the policy filter: an UPDATE and a
+/// DELETE keep it as their WHERE.
+#[test]
+fn update_and_delete_policies_keep_their_filter() {
+    let (engine, auth) = operator_policy_engine(OperationType::Update);
+    let mut update =
+        Qail::set("orders")
+            .set_value("status", "paid")
+            .filter("id", Operator::Eq, "order-1");
+    engine.apply_policies(&auth, &mut update).unwrap();
+    let (sql, params) = qail_pg::protocol::AstEncoder::encode_cmd_sql(&update).expect("encode");
+    assert_eq!(
+        sql,
+        "UPDATE orders SET status = $1 WHERE id = $2 AND (operator_id = $3)"
+    );
+    assert_eq!(params[2], Some(b"operator-1".to_vec()));
+
+    let (engine, auth) = operator_policy_engine(OperationType::Delete);
+    let mut delete = Qail::del("orders").filter("id", Operator::Eq, "order-1");
+    engine.apply_policies(&auth, &mut delete).unwrap();
+    let (sql, params) = qail_pg::protocol::AstEncoder::encode_cmd_sql(&delete).expect("encode");
+    assert_eq!(
+        sql,
+        "DELETE FROM orders WHERE id = $1 AND (operator_id = $2)"
+    );
+    assert_eq!(params[1], Some(b"operator-1".to_vec()));
+}
+
+/// The payload stamp of a create policy cannot sit beside DEFAULT VALUES:
+/// that INSERT stays refused.
+#[test]
+fn create_policy_refuses_default_values() {
+    let (engine, auth) = operator_policy_engine(OperationType::Create);
+    let mut cmd = Qail::add("orders").default_values();
+    engine.apply_policies(&auth, &mut cmd).unwrap();
+
+    let error = qail_pg::protocol::AstEncoder::encode_cmd_sql(&cmd).expect_err("stamped default");
+    assert!(
+        error
+            .to_string()
+            .contains("INSERT DEFAULT VALUES cannot combine source query or VALUES payload"),
+        "{error}"
+    );
+}
+
 #[test]
 fn test_create_policy_rejects_multiple_filtered_policies() {
     let mut engine = PolicyEngine::new();

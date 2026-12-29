@@ -5,7 +5,9 @@ use crate::ast::write_payload::{
 };
 use crate::ast::*;
 use crate::transpiler::SqlGenerator;
-use crate::transpiler::conditions::{ConditionToSql, output_expr_sql, returning_clause_sql};
+use crate::transpiler::conditions::{
+    ConditionToSql, filter_groups_sql, output_expr_sql, returning_clause_sql,
+};
 use crate::transpiler::dialect::Dialect;
 
 /// Shape errors echo column names. A name holding `*/` or `/*` would end or
@@ -71,6 +73,7 @@ pub fn build_insert(cmd: &Qail, dialect: Dialect) -> String {
     // ON CONFLICT clause
     if let Some(on_conflict) = &cmd.on_conflict {
         sql.push_str(&build_on_conflict(
+            cmd,
             on_conflict,
             &dialect,
             generator.as_ref(),
@@ -86,16 +89,21 @@ pub fn build_insert(cmd: &Qail, dialect: Dialect) -> String {
 
 /// Build ON CONFLICT clause (Postgres style)
 fn build_on_conflict(
+    cmd: &Qail,
     on_conflict: &OnConflict,
     _dialect: &Dialect,
     generator: &dyn SqlGenerator,
 ) -> String {
     // Postgres supports ON CONFLICT.
-    build_on_conflict_postgres(on_conflict, generator)
+    build_on_conflict_postgres(cmd, on_conflict, generator)
 }
 
 /// PostgreSQL style: ON CONFLICT (cols) DO UPDATE SET ... or DO NOTHING
-fn build_on_conflict_postgres(on_conflict: &OnConflict, generator: &dyn SqlGenerator) -> String {
+fn build_on_conflict_postgres(
+    cmd: &Qail,
+    on_conflict: &OnConflict,
+    generator: &dyn SqlGenerator,
+) -> String {
     let mut sql = String::from(" ON CONFLICT");
     match (&on_conflict.constraint, on_conflict.columns.is_empty()) {
         (Some(_), false) => {
@@ -139,12 +147,16 @@ fn build_on_conflict_postgres(on_conflict: &OnConflict, generator: &dyn SqlGener
                 })
                 .collect();
             sql.push_str(&sets.join(", "));
-            if !on_conflict.where_conditions.is_empty() {
-                let preds: Vec<String> = on_conflict
+            // The command's filters restrict the existing row, then the
+            // conflict guards: the WHERE the native encoder sends.
+            let mut preds = filter_groups_sql(cmd, generator);
+            preds.extend(
+                on_conflict
                     .where_conditions
                     .iter()
-                    .map(|c| c.to_sql(generator, None))
-                    .collect();
+                    .map(|c| c.to_sql(generator, None)),
+            );
+            if !preds.is_empty() {
                 sql.push_str(" WHERE ");
                 sql.push_str(&preds.join(" AND "));
             }

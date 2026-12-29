@@ -343,6 +343,33 @@ fn condition_left_sql(expr: &Expr, generator: &dyn SqlGenerator, context: Option
     }
 }
 
+/// One WHERE group per filter cage of `cmd`, in cage order: an AND cage joins
+/// its conditions with AND, an OR cage with OR, in brackets when it has more
+/// than one. The caller joins the groups with AND.
+pub(crate) fn filter_groups_sql(cmd: &Qail, generator: &dyn SqlGenerator) -> Vec<String> {
+    cmd.cages
+        .iter()
+        .filter(|cage| cage.kind == CageKind::Filter && !cage.conditions.is_empty())
+        .map(|cage| {
+            let joiner = match cage.logical_op {
+                LogicalOp::And => " AND ",
+                LogicalOp::Or => " OR ",
+            };
+            let group = cage
+                .conditions
+                .iter()
+                .map(|condition| condition.to_sql(generator, Some(cmd)))
+                .collect::<Vec<_>>()
+                .join(joiner);
+            if cage.logical_op == LogicalOp::Or && cage.conditions.len() > 1 {
+                format!("({group})")
+            } else {
+                group
+            }
+        })
+        .collect()
+}
+
 /// RETURNING for INSERT, UPDATE, DELETE and MERGE previews, matching the
 /// native encoder: `None` and an empty list render nothing, `[Star]` is `*`,
 /// output aliases are kept. `render` writes an expression without its alias.

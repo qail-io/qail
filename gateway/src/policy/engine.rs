@@ -2045,7 +2045,14 @@ impl PolicyEngine {
             }
         }
 
-        if cmd.action != Action::Merge && !has_unrestricted_policy && !filters_to_inject.is_empty()
+        // An INSERT has a WHERE only on DO UPDATE. Without one the create
+        // policy is enforced by the payload stamp above, and the encoder
+        // refuses a filter it cannot apply.
+        let insert_without_update = cmd.action == Action::Add && !Self::on_conflict_do_update(cmd);
+        if cmd.action != Action::Merge
+            && !insert_without_update
+            && !has_unrestricted_policy
+            && !filters_to_inject.is_empty()
         {
             cmd.cages.push(Cage {
                 kind: CageKind::Filter,

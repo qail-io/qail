@@ -237,13 +237,33 @@ mod tests {
     }
 
     /// A typed filter on an INSERT was written as a column value. It is a
-    /// filter, as `.filter()` is; a plain INSERT has no WHERE.
+    /// filter, as `.filter()` is, and a plain INSERT has no WHERE for one.
     #[test]
-    fn typed_filter_on_an_insert_is_not_a_column_value() {
+    fn typed_filter_on_a_plain_insert_is_refused() {
         let cmd = Qail::add("users")
             .set_value("name", "a")
             .typed_eq(id(), 7i64);
-        assert_eq!(cmd.to_sql(), "INSERT INTO users (name) VALUES ('a')");
+        assert_eq!(
+            cmd.to_sql(),
+            format!(
+                "/* ERROR: {} */",
+                crate::ast::write_payload::INSERT_FILTER_WITHOUT_CONFLICT_UPDATE
+            )
+        );
+    }
+
+    #[test]
+    fn typed_filter_on_an_upsert_is_the_conflict_update_where() {
+        let cmd = Qail::add("users")
+            .set_value("id", 1i64)
+            .set_value("name", "a")
+            .on_conflict_update(&["id"], &[("name", Expr::Named("EXCLUDED.name".into()))])
+            .typed_eq(id(), 7i64);
+        assert_eq!(
+            cmd.to_sql(),
+            "INSERT INTO users (id, name) VALUES (1, 'a') ON CONFLICT (id) DO UPDATE SET \
+             name = EXCLUDED.name WHERE id = 7"
+        );
     }
 
     /// Every typed filter method builds the command `.filter()` builds,

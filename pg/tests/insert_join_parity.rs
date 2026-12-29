@@ -6,7 +6,7 @@
 //!   QAIL_TEST_DB_URL=postgres://qail_lab:qail_lab@127.0.0.1:55432/qail_engine_lab \
 //!   cargo test -p qail-pg --test insert_join_parity -- --ignored --nocapture
 
-use qail_core::ast::{Condition, Expr, Operator, Qail, Value};
+use qail_core::ast::{CTEDef, Condition, Expr, Operator, Qail, Value};
 use qail_core::transpiler::ToSql;
 use qail_pg::protocol::AstEncoder;
 use qail_pg::{PgDriver, PgResult};
@@ -57,7 +57,7 @@ fn named_payload_insert_previews_its_target_columns() {
 fn insert_preview_reads_the_payload_cage_not_the_first_cage() {
     let cmd = Qail::add("orders")
         .columns(["status"])
-        .filter("id", Operator::Eq, 99)
+        .limit(99)
         .set_value("status", "paid");
 
     let (sql, params) = native(&cmd);
@@ -70,6 +70,155 @@ fn insert_preview_reads_the_payload_cage_not_the_first_cage() {
         "{preview}"
     );
     assert!(!preview.contains("99"), "{preview}");
+}
+
+/// The driver writes a command filter as the WHERE of DO UPDATE; the preview
+/// shows the same statement.
+#[test]
+fn upsert_preview_writes_the_command_filter_the_driver_writes() {
+    let cmd = Qail::add("orders")
+        .set_value("id", 1)
+        .set_value("status", "paid")
+        .on_conflict_update(
+            &["id"],
+            &[("status", Expr::Named("EXCLUDED.status".to_string()))],
+        )
+        .filter("status", Operator::Eq, "draft");
+
+    let (sql, params) = native(&cmd);
+    assert_eq!(
+        sql,
+        "INSERT INTO orders (id, status) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET \
+         status = EXCLUDED.status WHERE status = $3"
+    );
+    assert_eq!(params[2], bind("draft"));
+    assert_eq!(
+        cmd.to_sql(),
+        "INSERT INTO orders (id, status) VALUES (1, 'paid') ON CONFLICT (id) DO UPDATE SET \
+         status = EXCLUDED.status WHERE status = 'draft'"
+    );
+}
+
+/// With OR filters only, the group keeps its brackets beside the conflict
+/// guard in both paths: the guard must not bind to the last alternative.
+#[test]
+fn upsert_or_filters_stay_bracketed_beside_the_conflict_guard() {
+    let mut cmd = Qail::add("orders")
+        .set_value("id", 1)
+        .set_value("status", "paid")
+        .on_conflict_update(
+            &["id"],
+            &[("status", Expr::Named("EXCLUDED.status".to_string()))],
+        )
+        .or_filter("status", Operator::Eq, "draft")
+        .or_filter("status", Operator::Eq, "held");
+    cmd.on_conflict
+        .as_mut()
+        .expect("conflict clause")
+        .where_conditions = vec![join_eq("orders.tenant_id", Value::String("t1".to_string()))];
+
+    let (sql, params) = native(&cmd);
+    assert_eq!(
+        sql,
+        "INSERT INTO orders (id, status) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET \
+         status = EXCLUDED.status WHERE (status = $3 OR status = $4) AND orders.tenant_id = $5"
+    );
+    assert_eq!(params.len(), 5);
+    assert_eq!(
+        cmd.to_sql(),
+        "INSERT INTO orders (id, status) VALUES (1, 'paid') ON CONFLICT (id) DO UPDATE SET \
+         status = EXCLUDED.status WHERE (status = 'draft' OR status = 'held') AND \
+         orders.tenant_id = 't1'"
+    );
+}
+
+/// An INSERT has nowhere to apply a filter unless it updates on conflict:
+/// both paths refuse it.
+#[test]
+fn insert_filter_without_conflict_update_is_refused_in_both_paths() {
+    let message = "INSERT has a filter and no ON CONFLICT DO UPDATE to apply it to; \
+                   set column values with set_value";
+    let mut from_select = Qail::add("orders")
+        .columns(["id"])
+        .filter("id", Operator::Eq, 99);
+    from_select.source_query = Some(Box::new(Qail::get("drafts").columns(["id"])));
+
+    for cmd in [
+        named_payload_insert("orders").filter("id", Operator::Eq, 99),
+        named_payload_insert("orders").or_filter("id", Operator::Eq, 99),
+        named_payload_insert("orders")
+            .on_conflict_nothing(&["id"])
+            .filter("id", Operator::Eq, 99),
+        Qail::add("orders")
+            .default_values()
+            .filter("id", Operator::Eq, 99),
+        from_select,
+    ] {
+        let refused = Err(qail_pg::protocol::EncodeError::InvalidAst(
+            message.to_string(),
+        ));
+        assert_eq!(AstEncoder::encode_cmd_sql(&cmd).map(drop), refused);
+        assert_eq!(cmd.to_sql(), format!("/* ERROR: {message} */"));
+
+        // The pipeline paths encode an INSERT through the same check.
+        let batch = std::slice::from_ref(&cmd);
+        assert_eq!(AstEncoder::encode_batch(batch).map(drop), refused);
+        assert_eq!(AstEncoder::encode_batch_simple(batch).map(drop), refused);
+    }
+}
+
+#[test]
+fn insert_filter_inside_a_cte_is_refused() {
+    let insert = named_payload_insert("orders")
+        .filter("id", Operator::Eq, 99)
+        .returning(["id"]);
+    let cmd = Qail::get("ins").columns(["id"]).with_cte(CTEDef {
+        name: "ins".to_string(),
+        recursive: false,
+        columns: Vec::new(),
+        base_query: Box::new(insert),
+        recursive_query: None,
+        source_table: None,
+        materialization: None,
+        search: None,
+        cycle: None,
+    });
+
+    let error = AstEncoder::encode_cmd_sql(&cmd).expect_err("filter on a plain INSERT");
+    assert!(error.to_string().contains("INSERT has a filter"), "{error}");
+}
+
+/// `with_rls` scopes an INSERT through its payload, before or after the
+/// values are set: the rule never sees a filter there.
+#[test]
+fn scoped_insert_carries_no_filter_in_either_order() {
+    const TABLE: &str = "insert_filter_rule_orders";
+    qail_core::rls::init_scope_registries_from_tables(&[(TABLE, "tenant_id")], &[])
+        .expect("boundary registration");
+    let ctx = qail_core::rls::RlsContext::tenant("t1");
+
+    let scope_last = named_payload_insert(TABLE).with_rls(&ctx).expect("rls");
+    let (sql, params) = native(&scope_last);
+    assert_eq!(
+        sql,
+        format!("INSERT INTO {TABLE} (status, tenant_id) VALUES ($1, $2)")
+    );
+    assert_eq!(params, vec![bind("paid"), bind("t1")]);
+
+    let scope_first = Qail::add(TABLE)
+        .with_rls(&ctx)
+        .expect("rls")
+        .set_value("status", "paid");
+    let (sql, params) = native(&scope_first);
+    assert_eq!(
+        sql,
+        format!("INSERT INTO {TABLE} (tenant_id, status) VALUES ($1, $2)")
+    );
+    assert_eq!(params, vec![bind("t1"), bind("paid")]);
+
+    let policy_only = named_payload_insert(TABLE).with_rls_policy(&ctx);
+    let (sql, _) = native(&policy_only);
+    assert_eq!(sql, format!("INSERT INTO {TABLE} (status) VALUES ($1)"));
 }
 
 #[test]

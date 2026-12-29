@@ -9,7 +9,7 @@
 
 use std::collections::HashSet;
 
-use crate::ast::{Cage, CageKind, Condition, Expr, Qail};
+use crate::ast::{Cage, CageKind, Condition, ConflictAction, Expr, Qail};
 
 /// How a payload cage names its values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +223,24 @@ fn check_named_payload_order<E>(
     Ok(())
 }
 
+/// Shape error for an INSERT whose filter has no clause to go to.
+pub const INSERT_FILTER_WITHOUT_CONFLICT_UPDATE: &str = "INSERT has a filter and no ON CONFLICT DO UPDATE to apply it to; \
+     set column values with set_value";
+
+/// Whether the command has a filter cage (AND or OR) with a condition.
+pub fn has_command_filter(cmd: &Qail) -> bool {
+    cmd.cages
+        .iter()
+        .any(|cage| cage.kind == CageKind::Filter && !cage.conditions.is_empty())
+}
+
+/// Whether the command is an INSERT with `ON CONFLICT ... DO UPDATE`.
+pub fn updates_on_conflict(cmd: &Qail) -> bool {
+    cmd.on_conflict
+        .as_ref()
+        .is_some_and(|on_conflict| matches!(on_conflict.action, ConflictAction::DoUpdate { .. }))
+}
+
 /// Validate INSERT payload shape. `column` checks one target column and
 /// returns its folded name; `invalid` wraps a shape error message.
 pub fn check_insert_shape<E>(
@@ -233,6 +251,12 @@ pub fn check_insert_shape<E>(
     let payload = payload_cage(cmd);
     let payload_len = payload.map_or(0, |cage| cage.conditions.len());
     let shape = payload.map_or(PayloadShape::Empty, |cage| payload_shape(&cage.conditions));
+
+    // Only DO UPDATE has a WHERE for a command filter. VALUES, DEFAULT VALUES,
+    // INSERT ... SELECT and DO NOTHING would drop it without a word.
+    if has_command_filter(cmd) && !updates_on_conflict(cmd) {
+        return Err(invalid(INSERT_FILTER_WITHOUT_CONFLICT_UPDATE.to_string()));
+    }
 
     if shape == PayloadShape::Mixed {
         return Err(invalid(

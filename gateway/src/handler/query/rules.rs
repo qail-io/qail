@@ -1,4 +1,7 @@
 use super::*;
+use qail_core::ast::write_payload::{
+    INSERT_FILTER_WITHOUT_CONFLICT_UPDATE, has_command_filter, updates_on_conflict,
+};
 use qail_core::ast::{Condition, Expr, MergeAction, MergeSource, Value};
 
 fn for_each_value_subquery(value: &Value, visit: &mut impl FnMut(&qail_core::ast::Qail)) {
@@ -470,6 +473,15 @@ pub(crate) fn reject_dangerous_action(cmd: &qail_core::ast::Qail) -> Result<(), 
                 "Action {:?} is not allowed on public query endpoints",
                 cmd.action
             ),
+        ));
+    }
+
+    // The encoder refuses this shape too, but only once a connection is
+    // held, and that refusal reads as a server fault. It is the caller's.
+    if cmd.action == Action::Add && has_command_filter(cmd) && !updates_on_conflict(cmd) {
+        return Err(ApiError::bad_request(
+            "AST_VALIDATION_FAILED",
+            INSERT_FILTER_WITHOUT_CONFLICT_UPDATE,
         ));
     }
 
