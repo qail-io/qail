@@ -94,17 +94,23 @@ impl Qail {
         op: Operator,
         value: impl Into<Value>,
     ) -> Self {
-        let filter_cage = self
-            .cages
-            .iter_mut()
-            .find(|c| matches!(c.kind, CageKind::Filter) && c.logical_op == LogicalOp::And);
-
-        let condition = Condition {
+        self.push_filter_condition(Condition {
             left: Expr::Named(column.as_ref().to_string()),
             op,
             value: value.into(),
             is_array_unnest: false,
-        };
+        });
+        self
+    }
+
+    /// Add `condition` to the AND filter cage, wherever it sits among the
+    /// cages; a command without one gets it. `filter`, `filter_cond` and the
+    /// typed filters all add through here.
+    pub(crate) fn push_filter_condition(&mut self, condition: Condition) {
+        let filter_cage = self
+            .cages
+            .iter_mut()
+            .find(|c| matches!(c.kind, CageKind::Filter) && c.logical_op == LogicalOp::And);
 
         if let Some(cage) = filter_cage {
             cage.conditions.push(condition);
@@ -115,7 +121,6 @@ impl Qail {
                 logical_op: LogicalOp::And,
             });
         }
-        self
     }
 
     /// Add an OR filter condition.

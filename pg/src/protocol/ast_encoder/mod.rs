@@ -485,6 +485,9 @@ impl AstEncoder {
 mod predicate_tests;
 
 #[cfg(test)]
+mod typed_filter_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

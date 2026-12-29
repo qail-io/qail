@@ -14,7 +14,7 @@
 //! Qail::get(users::Users).typed_eq(users::age(), "string")
 //! ```
 
-use crate::ast::{Cage, Condition, Expr, Operator, Qail, Value};
+use crate::ast::{Condition, Expr, Operator, Qail, Value};
 use crate::typed::{ColumnValue, TypedColumn};
 
 impl Qail {
@@ -36,7 +36,7 @@ impl Qail {
             value: value.into(),
             is_array_unnest: false,
         };
-        self.add_condition(condition);
+        self.push_filter_condition(condition);
         self
     }
 
@@ -56,7 +56,7 @@ impl Qail {
             value: value.into(),
             is_array_unnest: false,
         };
-        self.add_condition(condition);
+        self.push_filter_condition(condition);
         self
     }
 
@@ -76,7 +76,7 @@ impl Qail {
             value: value.into(),
             is_array_unnest: false,
         };
-        self.add_condition(condition);
+        self.push_filter_condition(condition);
         self
     }
 
@@ -96,7 +96,7 @@ impl Qail {
             value: value.into(),
             is_array_unnest: false,
         };
-        self.add_condition(condition);
+        self.push_filter_condition(condition);
         self
     }
 
@@ -116,7 +116,7 @@ impl Qail {
             value: value.into(),
             is_array_unnest: false,
         };
-        self.add_condition(condition);
+        self.push_filter_condition(condition);
         self
     }
 
@@ -136,7 +136,7 @@ impl Qail {
             value: value.into(),
             is_array_unnest: false,
         };
-        self.add_condition(condition);
+        self.push_filter_condition(condition);
         self
     }
 
@@ -163,30 +163,15 @@ impl Qail {
             value: value.into(),
             is_array_unnest: false,
         };
-        self.add_condition(condition);
+        self.push_filter_condition(condition);
         self
-    }
-
-    /// Helper to add condition to appropriate cage
-    fn add_condition(&mut self, condition: Condition) {
-        use crate::ast::LogicalOp;
-        use crate::ast::cages::CageKind;
-
-        if self.cages.is_empty() {
-            self.cages.push(Cage {
-                kind: CageKind::Filter,
-                conditions: Vec::new(),
-                logical_op: LogicalOp::And,
-            });
-        }
-        if let Some(cage) = self.cages.last_mut() {
-            cage.conditions.push(condition);
-        }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ast::SortOrder;
+    use crate::transpiler::ToSql;
     use crate::typed::TypedColumn;
 
     #[test]
@@ -202,5 +187,111 @@ mod tests {
         let col: TypedColumn<String> = TypedColumn::new("users", "name");
         let query = Qail::get("users").typed_column(col);
         assert_eq!(query.columns.len(), 1);
+    }
+
+    fn id() -> TypedColumn<i64> {
+        TypedColumn::new("users", "id")
+    }
+
+    #[test]
+    fn typed_filter_after_set_value_is_the_where_clause() {
+        let cmd = Qail::set("users")
+            .set_value("active", true)
+            .typed_eq(id(), 7i64);
+        assert_eq!(cmd.to_sql(), "UPDATE users SET active = true WHERE id = 7");
+    }
+
+    #[test]
+    fn typed_filter_after_limit_is_kept() {
+        let cmd = Qail::get("users").limit(5).typed_eq(id(), 7i64);
+        assert_eq!(cmd.to_sql(), "SELECT * FROM users WHERE id = 7 LIMIT 5");
+    }
+
+    #[test]
+    fn typed_filter_after_order_by_is_kept() {
+        let cmd = Qail::get("users")
+            .order_by("id", SortOrder::Asc)
+            .typed_eq(id(), 7i64);
+        assert_eq!(
+            cmd.to_sql(),
+            "SELECT * FROM users WHERE id = 7 ORDER BY id ASC"
+        );
+    }
+
+    #[test]
+    fn typed_filter_after_or_filters_narrows_the_result() {
+        let cmd = Qail::get("users")
+            .or_filter("name", Operator::Eq, "a")
+            .or_filter("name", Operator::Eq, "b")
+            .typed_eq(id(), 7i64);
+        assert_eq!(
+            cmd.to_sql(),
+            "SELECT * FROM users WHERE (name = 'a' OR name = 'b') AND id = 7"
+        );
+    }
+
+    #[test]
+    fn typed_filter_after_delete_limit_is_kept() {
+        let cmd = Qail::del("users").limit(5).typed_eq(id(), 7i64);
+        assert_eq!(cmd.to_sql(), "DELETE FROM users WHERE id = 7");
+    }
+
+    /// A typed filter on an INSERT was written as a column value. It is a
+    /// filter, as `.filter()` is; a plain INSERT has no WHERE.
+    #[test]
+    fn typed_filter_on_an_insert_is_not_a_column_value() {
+        let cmd = Qail::add("users")
+            .set_value("name", "a")
+            .typed_eq(id(), 7i64);
+        assert_eq!(cmd.to_sql(), "INSERT INTO users (name) VALUES ('a')");
+    }
+
+    /// Every typed filter method builds the command `.filter()` builds,
+    /// whatever was called before it.
+    #[test]
+    fn every_typed_filter_method_matches_the_plain_filter() {
+        type Build = fn() -> Qail;
+        type Apply = fn(Qail) -> Qail;
+
+        let before: [(&str, Build); 9] = [
+            ("nothing", || Qail::get("users")),
+            ("filter", || Qail::get("users").eq("active", true)),
+            ("limit", || Qail::get("users").limit(5)),
+            ("offset", || Qail::get("users").offset(5)),
+            ("order_by", || {
+                Qail::get("users").order_by("id", SortOrder::Asc)
+            }),
+            ("group_by", || Qail::get("users").group_by(["name"])),
+            ("or_filter", || {
+                Qail::get("users")
+                    .or_filter("name", Operator::Eq, "a")
+                    .or_filter("name", Operator::Eq, "b")
+            }),
+            ("set_value", || Qail::set("users").set_value("active", true)),
+            ("insert set_value", || {
+                Qail::add("users").set_value("name", "a")
+            }),
+        ];
+        let typed: [(&str, Operator, Apply); 7] = [
+            ("typed_eq", Operator::Eq, |q| q.typed_eq(id(), 7i64)),
+            ("typed_ne", Operator::Ne, |q| q.typed_ne(id(), 7i64)),
+            ("typed_gt", Operator::Gt, |q| q.typed_gt(id(), 7i64)),
+            ("typed_lt", Operator::Lt, |q| q.typed_lt(id(), 7i64)),
+            ("typed_gte", Operator::Gte, |q| q.typed_gte(id(), 7i64)),
+            ("typed_lte", Operator::Lte, |q| q.typed_lte(id(), 7i64)),
+            ("typed_filter", Operator::Ne, |q| {
+                q.typed_filter(id(), Operator::Ne, 7i64)
+            }),
+        ];
+
+        for (prefix, build) in before {
+            for (method, op, apply) in typed {
+                assert_eq!(
+                    apply(build()),
+                    build().filter("id", op, 7i64),
+                    "{method} after {prefix}"
+                );
+            }
+        }
     }
 }

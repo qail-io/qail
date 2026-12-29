@@ -1149,6 +1149,127 @@ mod tests {
         assert!(sql.contains("total"), "typed filter");
     }
 
+    // The scope registries are process globals: this table is registered
+    // under a name no other test uses.
+    const SCOPED: &str = "typed_scope_orders";
+
+    struct ScopedOrders;
+    impl Table for ScopedOrders {
+        fn table_name() -> &'static str {
+            SCOPED
+        }
+    }
+    impl From<ScopedOrders> for String {
+        fn from(_: ScopedOrders) -> String {
+            SCOPED.to_string()
+        }
+    }
+    impl RequiresRls for ScopedOrders {}
+
+    fn scoped_tenant() -> crate::rls::RlsContext {
+        crate::rls::init_scope_registries_from_tables(&[(SCOPED, "tenant_id")], &[])
+            .expect("boundary registration");
+        crate::rls::RlsContext::tenant("tenant-typed")
+    }
+
+    fn scoped_total() -> TypedColumn<i64> {
+        TypedColumn::new(SCOPED, "total")
+    }
+
+    #[test]
+    fn typed_filter_after_the_proof_and_a_limit_keeps_scope_and_filter() {
+        use crate::ast::Operator;
+        use crate::transpiler::ToSql;
+
+        let query = Qail::typed(ScopedOrders)
+            .with_rls(&scoped_tenant())
+            .expect("rls should apply")
+            .limit(10)
+            .typed_filter(scoped_total(), Operator::Gt, 100_i64)
+            .build();
+
+        assert_eq!(
+            query.to_sql(),
+            "SELECT * FROM typed_scope_orders WHERE typed_scope_orders.tenant_id = 'tenant-typed' AND total > 100 LIMIT 10"
+        );
+    }
+
+    #[test]
+    fn typed_filter_before_the_proof_keeps_scope_and_filter() {
+        use crate::ast::SortOrder;
+        use crate::transpiler::ToSql;
+
+        let query = Qail::typed(ScopedOrders)
+            .order_by("id", SortOrder::Asc)
+            .typed_eq(scoped_total(), 100_i64)
+            .with_rls(&scoped_tenant())
+            .expect("rls should apply")
+            .build();
+
+        assert_eq!(
+            query.to_sql(),
+            "SELECT * FROM typed_scope_orders WHERE total = 100 AND typed_scope_orders.tenant_id = 'tenant-typed' ORDER BY id ASC"
+        );
+    }
+
+    #[test]
+    fn typed_filter_beside_or_filters_stays_anded_with_the_scope() {
+        use crate::ast::Operator;
+        use crate::transpiler::ToSql;
+
+        let ctx = scoped_tenant();
+        let or_filters = || {
+            Qail::get(SCOPED)
+                .or_filter("status", Operator::Eq, "a")
+                .or_filter("status", Operator::Eq, "b")
+        };
+
+        let typed_first = or_filters()
+            .typed_eq(scoped_total(), 100_i64)
+            .with_rls(&ctx)
+            .expect("rls should apply");
+        assert_eq!(
+            typed_first.to_sql(),
+            "SELECT * FROM typed_scope_orders WHERE (status = 'a' OR status = 'b') AND total = 100 AND typed_scope_orders.tenant_id = 'tenant-typed'"
+        );
+
+        let scope_first = or_filters()
+            .with_rls(&ctx)
+            .expect("rls should apply")
+            .typed_eq(scoped_total(), 100_i64);
+        assert_eq!(
+            scope_first.to_sql(),
+            "SELECT * FROM typed_scope_orders WHERE (status = 'a' OR status = 'b') AND typed_scope_orders.tenant_id = 'tenant-typed' AND total = 100"
+        );
+    }
+
+    #[test]
+    fn typed_filter_on_a_scoped_update_is_the_where_clause() {
+        use crate::transpiler::ToSql;
+
+        let ctx = scoped_tenant();
+
+        let scope_first = Qail::set(SCOPED)
+            .with_rls(&ctx)
+            .expect("rls should apply")
+            .set_value("status", "paid")
+            .typed_eq(scoped_total(), 100_i64);
+        assert_eq!(
+            scope_first.to_sql(),
+            "UPDATE typed_scope_orders SET status = 'paid' WHERE typed_scope_orders.tenant_id = 'tenant-typed' AND total = 100"
+        );
+
+        let typed_first = Qail::set(SCOPED)
+            .set_value("status", "paid")
+            .typed_eq(scoped_total(), 100_i64)
+            .with_rls(&ctx)
+            .expect("rls should apply");
+        assert_eq!(
+            typed_first.to_sql(),
+            "UPDATE typed_scope_orders SET status = 'paid' WHERE total = 100 AND typed_scope_orders.tenant_id = 'tenant-typed'"
+        );
+    }
+
     #[test]
     fn test_non_rls_table_builds_directly() {
         use crate::transpiler::ToSql;

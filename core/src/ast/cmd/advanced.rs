@@ -47,20 +47,7 @@ impl Qail {
 
     /// Add a raw Condition to the WHERE clause.
     pub fn filter_cond(mut self, condition: Condition) -> Self {
-        let filter_cage = self
-            .cages
-            .iter_mut()
-            .find(|c| matches!(c.kind, CageKind::Filter) && c.logical_op == LogicalOp::And);
-
-        if let Some(cage) = filter_cage {
-            cage.conditions.push(condition);
-        } else {
-            self.cages.push(Cage {
-                kind: CageKind::Filter,
-                conditions: vec![condition],
-                logical_op: LogicalOp::And,
-            });
-        }
+        self.push_filter_condition(condition);
         self
     }
 
